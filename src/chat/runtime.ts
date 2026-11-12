@@ -24,7 +24,8 @@
  * - 定时器回调统一写作 `void this.xxx()`；async 方法内部自行 catch，避免未处理的 Promise 拒绝。
  * - 群聊只响应 BOT_GROUPS、私聊只响应 BOT_PRIVATE_USERS 白名单；停机时完全不参与。
  */
-import { config } from "../config.js";
+import { config, MEDIA_WAIT_MS } from "../config.js";
+import { ConfigReloadError, reloadConfig, type ReloadResult } from "../config-reload.js";
 import { logger } from "../logger.js";
 import { synthesizeSpeech } from "../llm/tts.js";
 import type { ModerationHandoff } from "../moderation/handoff.js";
@@ -45,6 +46,7 @@ import type { AgentClient } from "../agent-client/types.js";
 import type { OpenCodeAgent } from "../opencode/agent.js";
 import type { McpSearch } from "../search/mcp-search.js";
 import { archiveKindOf, type ArchiveRequest } from "./archive.js";
+import { banUser, bannedIds, formatBanList, parseBanCommand, unbanUser, type BanCommand } from "./bans.js";
 import { decide, isDirect, type GateDecision, type Decider } from "./gate.js";
 import type { FileRef } from "./files.js";
 import { SessionHistory, formatLine, type ChatRecord, type Quote, type Scope } from "./history.js";
@@ -101,9 +103,45 @@ const COMMANDS = new Map([
   ["/停止", false],
 ]);
 
+/** 配置类指令：/重载。 */
+type ReloadCommand = { kind: "reload" };
+
+/** 日志里的指令原文摘要（不含名单等敏感内容）。 */
+function adminCommandLabel(command: ReloadCommand | BanCommand): string {
+  switch (command.kind) {
+    case "reload":
+      return "/重载";
+    case "list":
+      return "/封禁";
+    case "ban":
+      return `/封禁 ${command.target}`;
+    case "unban":
+      return `/解封 ${command.target}`;
+    case "invalid":
+      return "封禁/解封指令";
+  }
+}
+
+/** 把重载结果拼成多行回复；空段落整段省略，「已更新」只列热生效键。 */
+function formatReloadResult(result: ReloadResult): string {
+  if (result.changed.length === 0 && result.warnings.length === 0) {
+    return `已重载 ${result.path}：配置无变化`;
+  }
+  const restartOnly = new Set(result.restartOnly);
+  const hot = result.changed.filter((key) => !restartOnly.has(key));
+  const lines = [`已重载 ${result.path}：${result.changed.length} 项变化`];
+  if (hot.length > 0) lines.push(`已更新：${hot.join(",")}`);
+  if (result.restartOnly.length > 0) lines.push(`需重启才完整生效：${result.restartOnly.join(",")}`);
+  if (result.shadowed.length > 0) lines.push(`被进程环境覆盖：${result.shadowed.join(",")}`);
+  if (result.unknown.length > 0) lines.push(`未识别键：${result.unknown.join(",")}`);
+  for (const warning of result.warnings) lines.push(`其他：${warning}`);
+  return lines.join("\n");
+}
+
 // 后台补全（识图、拉引用、查群名片）的等待上限：到点即使没完成也照常判断，避免一条图片消息卡住整批。
-// 必须大于 VISION_TIMEOUT_MS（启动时校验），否则识图会先被这里截断、永远等不到描述。
-export const MEDIA_WAIT_MS = 35000;
+// 必须大于 VISION_TIMEOUT_MS（config-validate 校验），否则识图会先被这里截断、永远等不到描述。
+// 定义在 config.ts（供 config-reload 复用，避免 runtime ↔ config-reload 循环依赖），这里转出保持既有导入路径。
+export { MEDIA_WAIT_MS };
 
 // 待整理记忆批的条数上限：超过即立即整理，防止延迟窗被连续回复不停重置而无限累积。
 const MEMORY_LEARN_PENDING_MAX = 200;
@@ -116,6 +154,8 @@ export class ChatRuntime {
   private readonly sessions = new Map<string, Session>(); // 活跃会话表，键见 Session.key
   // 群名片/昵称缓存，键为 "groupId:userId"；来源是消息发送者与 get_group_member_info 查询。
   private readonly memberNames = new Map<string, string>();
+  // 配置类指令（/重载 /封禁 /解封）的重入守卫：它们同步改全局状态，不允许与另一条交错。
+  private configBusy = false;
 
   /** @param deps 运行时依赖；构造后固定不变。 */
   constructor(private readonly deps: RuntimeDeps) {}
@@ -135,6 +175,15 @@ export class ChatRuntime {
       const on = COMMANDS.get(command);
       if (on !== undefined) {
         void this.command(event.user_id, on);
+        return;
+      }
+      if (command === "/重载") {
+        void this.adminConfig(event.user_id, { kind: "reload" });
+        return;
+      }
+      const banCommand = parseBanCommand(command);
+      if (banCommand) {
+        void this.adminConfig(event.user_id, banCommand);
         return;
       }
     }
@@ -278,6 +327,85 @@ export class ChatRuntime {
       await this.deps.client.sendMessage({ userId }, [textSegment(reply)]);
     } catch (error) {
       // 指令已生效，回复失败只记警告。
+      logger.warn("[admin] 回复失败:", (error as Error).message);
+    }
+  }
+
+  /**
+   * 处理配置类管理员指令（/重载 /封禁 /解封）。
+   * 这些指令同步修改全局配置，用 configBusy 串行，避免两条交错。
+   */
+  private async adminConfig(userId: number, command: ReloadCommand | BanCommand): Promise<void> {
+    const label = adminCommandLabel(command);
+    if (this.configBusy) {
+      logger.info(`[admin] ${userId} ${label} -> 拒绝（上一条配置指令尚未完成）`);
+      await this.replyAdmin(userId, "正在处理上一条配置指令，请稍后再试");
+      return;
+    }
+    this.configBusy = true;
+    try {
+      let reply: string;
+      let summary: string;
+      if (command.kind === "reload") {
+        try {
+          const result = reloadConfig();
+          reply = formatReloadResult(result);
+          summary = `已重载（${result.changed.length} 项变化${
+            result.restartOnly.length > 0 ? `，${result.restartOnly.length} 项需重启` : ""
+          }）`;
+        } catch (error) {
+          if (error instanceof ConfigReloadError) {
+            reply = `重载被拒绝，未应用任何更改：\n${error.errors
+              .map((line, index) => `${index + 1}) ${line}`)
+              .join("\n")}`;
+            summary = `拒绝（${error.errors.length} 条错误）`;
+          } else {
+            reply = `重载失败：${(error as Error).message}`;
+            summary = `失败（${(error as Error).message}）`;
+          }
+        }
+      } else if (command.kind === "list") {
+        const ids = bannedIds();
+        reply = formatBanList(ids);
+        summary = `名单 ${ids.length} 人`;
+      } else if (command.kind === "invalid") {
+        reply = command.reason;
+        summary = "指令非法";
+      } else {
+        const ctx = { selfId: this.deps.client.selfId, admins: config.bot.adminUsers };
+        const outcome = command.kind === "ban" ? banUser(command.target, ctx) : unbanUser(command.target, ctx);
+        if (!outcome.ok) {
+          reply = outcome.reason;
+          summary = `失败（${outcome.reason}）`;
+        } else if (outcome.action === "unchanged") {
+          reply = command.kind === "ban" ? "该 QQ 已在封禁名单中" : "该 QQ 不在封禁名单中";
+          summary = "未变化";
+        } else if (outcome.action === "banned") {
+          reply = `已封禁 ${command.target}（当前 ${outcome.ids.length} 人）：${outcome.ids.join(", ")}`;
+          summary = `已封禁 ${command.target}（当前 ${outcome.ids.length} 人）`;
+        } else {
+          reply = `已解封 ${command.target}`;
+          summary = `已解封 ${command.target}（剩 ${outcome.ids.length} 人）`;
+        }
+        // 落盘成功但其余配置重载失败：如实说明，不谎报整体成功或失败。
+        if (outcome.ok && outcome.reloadError) {
+          reply += `\n注意：其余配置未能重载（${outcome.reloadError}），但${
+            outcome.action === "banned" ? "封禁" : "解封"
+          }已生效`;
+        }
+      }
+      logger.info(`[admin] ${userId} ${label} -> ${summary}`);
+      await this.replyAdmin(userId, reply);
+    } finally {
+      this.configBusy = false;
+    }
+  }
+
+  /** 管理员指令回复；发送失败只记警告（状态已生效，不回滚）。 */
+  private async replyAdmin(userId: number, reply: string): Promise<void> {
+    try {
+      await this.deps.client.sendMessage({ userId }, [textSegment(reply)]);
+    } catch (error) {
       logger.warn("[admin] 回复失败:", (error as Error).message);
     }
   }

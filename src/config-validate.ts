@@ -1,0 +1,235 @@
+/**
+ * config-validate.ts —— 纯配置校验（启动与 `/重载` 共用）
+ *
+ * 只做「不碰文件系统、不 bind 端口、不构造 CronJob」的判定，返回错误文案数组；
+ * 调用方决定是启动即退出还是整批拒绝重载。错误文案与 index.ts 里的原判定逐条保持一致。
+ *
+ * 留在 index.ts 的检查（依赖运行环境，不能在这里做）：
+ * - OPENCODE 的 parseDirs / 目录非空；
+ * - AGENT_CLIENT_FILE 的 statSync（是否存在/是文件）与端口 bind、客户端压缩包；
+ * - SCHEDULE_CRON 的 CronJob 构造、EXEC_<n>_CRON 的 CronJob 构造；
+ * - EXEC 任务数为 0 这类依赖 execJobs 结果形状的判断（也在 index.ts）。
+ */
+import { VOICE_EMOTIONS } from "./chat/voice.js";
+import type { Config } from "./config.js";
+
+/** 校验纯配置项，返回全部错误（空数组即通过）。 */
+export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
+  const errors: string[] = [];
+
+  // 没有 DeepSeek key 无法回话。
+  if (!cfg.deepseek.apiKey) errors.push("缺少 DEEPSEEK_API_KEY");
+
+  // 图像识别：只要开启任一识图功能（图片 / 表情包识别），就必须配好独立的识图后端，绝不静默失效。
+  const visionNeeded = cfg.images.enabled || (cfg.stickers.enabled && cfg.stickers.recognize);
+  if (visionNeeded) {
+    if (!cfg.vision.apiKey) {
+      errors.push(
+        "IMAGES_ENABLED、或 STICKERS_ENABLED 且 STICKERS_RECOGNIZE_ENABLED 已开启，但缺少 VISION_API_KEY",
+      );
+    }
+    if (!["low", "high", "auto"].includes(cfg.vision.detail)) {
+      errors.push(`VISION_DETAIL 只能是 low/high/auto（当前 ${cfg.vision.detail}）`);
+    }
+    if (!(cfg.vision.timeoutMs > 0) || !(cfg.vision.maxTokens > 0)) {
+      errors.push(
+        `VISION_TIMEOUT_MS 与 VISION_MAX_TOKENS 必须为正数（当前 ${cfg.vision.timeoutMs} / ${cfg.vision.maxTokens}）`,
+      );
+    }
+    // 识图超时必须小于媒体补全等待上限，否则批次会先因等待上限到点而放弃识图。
+    if (cfg.vision.timeoutMs >= mediaWaitMs) {
+      errors.push(
+        `VISION_TIMEOUT_MS（当前 ${cfg.vision.timeoutMs}）必须小于媒体补全等待上限 ${mediaWaitMs}，否则识图会被提前截断`,
+      );
+    }
+  }
+
+  // 语音合成：启用时必须配好 MiniMax 参数，否则会表现为「该发语音却发了文字」。
+  if (cfg.voice.enabled) {
+    if (!cfg.voice.apiKey) errors.push("VOICE_ENABLED 已开启，但缺少 VOICE_API_KEY");
+    if (!cfg.voice.voiceId) errors.push("VOICE_ENABLED 已开启，但缺少 VOICE_VOICE_ID");
+    if (!(cfg.voice.speed >= 0.5 && cfg.voice.speed <= 2)) {
+      errors.push(`VOICE_SPEED 必须在 [0.5, 2] 之间（当前 ${cfg.voice.speed}）`);
+    }
+    if (!(cfg.voice.vol > 0 && cfg.voice.vol <= 10)) {
+      errors.push(`VOICE_VOL 必须在 (0, 10] 之间（当前 ${cfg.voice.vol}）`);
+    }
+    if (!(cfg.voice.pitch >= -12 && cfg.voice.pitch <= 12)) {
+      errors.push(`VOICE_PITCH 必须在 [-12, 12] 之间（当前 ${cfg.voice.pitch}）`);
+    }
+    if (!Number.isInteger(cfg.voice.pitch)) {
+      errors.push(`VOICE_PITCH 必须是整数（当前 ${cfg.voice.pitch}）`);
+    }
+    try {
+      new URL(cfg.voice.apiUrl);
+    } catch {
+      errors.push(`VOICE_API_URL 不是合法的 URL（当前 ${cfg.voice.apiUrl}）`);
+    }
+    if (!(cfg.voice.maxSeconds > 0) || !(cfg.voice.timeoutMs > 0)) {
+      errors.push(
+        `VOICE_MAX_SECONDS 与 VOICE_TIMEOUT_MS 必须为正数（当前 ${cfg.voice.maxSeconds} / ${cfg.voice.timeoutMs}）`,
+      );
+    }
+    // 空值表示不指定情绪（由 MiniMax 自动匹配）；写了就必须是已知情绪，否则请求会被服务端拒绝。
+    if (cfg.voice.emotion && !(VOICE_EMOTIONS as readonly string[]).includes(cfg.voice.emotion)) {
+      errors.push(`VOICE_EMOTION 只能是 ${VOICE_EMOTIONS.join("/")} 之一或留空（当前 ${cfg.voice.emotion}）`);
+    }
+  }
+
+  // decider 可用时，should_reply 的正文 / true / false 完全取自 GATE_REPLY_*，缺任一都不行：
+  // 代码没有内置文案，空值会让判定失去依据且不会自愈。
+  const deciderAvailable =
+    cfg.decider.enabled && Boolean(cfg.decider.apiUrl) && cfg.decider.apiKeys.length > 0 && Boolean(cfg.decider.model);
+  if (deciderAvailable) {
+    const missingReplyPrompts = [
+      !cfg.gate.replyPrompt.question && "GATE_REPLY_QUESTION_PROMPT",
+      !cfg.gate.replyPrompt.true && "GATE_REPLY_TRUE_PROMPT",
+      !cfg.gate.replyPrompt.false && "GATE_REPLY_FALSE_PROMPT",
+    ]
+      .filter(Boolean)
+      .join("/");
+    if (missingReplyPrompts) {
+      errors.push(`decider 可用但未配置 ${missingReplyPrompts}：should_reply 文案无来源，拒绝启动`);
+    }
+  }
+
+  // 只读 OpenCode：超时策略与并发上限必须自洽（目录解析留给 index.ts）。
+  if (cfg.opencode.enabled) {
+    if (cfg.opencode.idleTimeoutMs <= 0 || cfg.opencode.idleTimeoutMs >= cfg.opencode.timeoutMs) {
+      errors.push(
+        `OPENCODE_IDLE_TIMEOUT_MS 必须为正且小于 OPENCODE_TIMEOUT_MS（当前 ${cfg.opencode.idleTimeoutMs} / ${cfg.opencode.timeoutMs}）`,
+      );
+    }
+    if (cfg.opencode.retryMax < 1) {
+      errors.push(`OPENCODE_RETRY_MAX 必须为正（当前 ${cfg.opencode.retryMax}）`);
+    }
+    // 全局并发上限必须是正整数（会话内串行不受它影响），否则调度器无法工作。
+    if (!Number.isInteger(cfg.opencode.maxConcurrency) || cfg.opencode.maxConcurrency < 1) {
+      errors.push(`OPENCODE_MAX_CONCURRENCY 必须为正整数（当前 ${cfg.opencode.maxConcurrency}）`);
+    }
+  }
+
+  // 远程 Agent 客户端：端口、PSK 形状、超时预算与 endpoint 形状都必须自洽。
+  // 客户端压缩包是否存在/是文件（statSync）留在 index.ts。
+  if (cfg.agentClient.enabled) {
+    const ports: [string, number][] = [
+      ["AGENT_CLIENT_PORT", cfg.agentClient.port],
+      ["AGENT_CLIENT_MCP_PORT", cfg.agentClient.mcpPort],
+      ["AGENT_CLIENT_FILE_PORT", cfg.agentClient.filePort],
+    ];
+    for (const [name, value] of ports) {
+      if (!Number.isInteger(value) || value < 1 || value > 65535) {
+        errors.push(`${name} 必须是 1..65535 的整数（当前 ${value}）`);
+      }
+    }
+    if (new Set(ports.map(([, value]) => value)).size !== ports.length) {
+      errors.push(
+        `AGENT_CLIENT_PORT / AGENT_CLIENT_MCP_PORT / AGENT_CLIENT_FILE_PORT 不能相同（当前 ${ports
+          .map(([, value]) => value)
+          .join(" / ")}）`,
+      );
+    }
+    if (!/^[0-9a-fA-F]{64}$/.test(cfg.agentClient.psk)) {
+      errors.push("AGENT_CLIENT_PSK 必须是 64 个 hex 字符（32 字节）");
+    }
+    const positives: [string, number][] = [
+      ["AGENT_CLIENT_CODE_GRACE_MS", cfg.agentClient.graceMs],
+      ["AGENT_CLIENT_MAX_CLIENTS", cfg.agentClient.maxClients],
+      ["AGENT_CLIENT_CALL_TIMEOUT_MS", cfg.agentClient.callTimeoutMs],
+      ["AGENT_CLIENT_PSH_TIMEOUT_MS", cfg.agentClient.pshTimeoutMs],
+      ["AGENT_CLIENT_MAX_OUTPUT_CHARS", cfg.agentClient.maxOutputChars],
+    ];
+    for (const [name, value] of positives) {
+      if (!Number.isInteger(value) || value <= 0) {
+        errors.push(`${name} 必须是正整数（当前 ${value}）`);
+      }
+    }
+    // 服务端调用超时必须大于客户端 psh 超时，否则服务端先放弃、客户端还在跑那条命令。
+    if (cfg.agentClient.pshTimeoutMs >= cfg.agentClient.callTimeoutMs) {
+      errors.push(
+        `AGENT_CLIENT_PSH_TIMEOUT_MS（当前 ${cfg.agentClient.pshTimeoutMs}）必须小于 AGENT_CLIENT_CALL_TIMEOUT_MS（当前 ${cfg.agentClient.callTimeoutMs}）`,
+      );
+    }
+    if (!cfg.agentClient.file) {
+      errors.push("AGENT_CLIENT_ENABLED=true 但 AGENT_CLIENT_FILE 为空（客户端压缩包路径）");
+    }
+    const endpoint = /^tcp:\/\/([^\s/:]+):(\d+)$/.exec(cfg.agentClient.endpoint);
+    if (!endpoint) {
+      errors.push(`AGENT_CLIENT_ENDPOINT 必须形如 tcp://host:port（当前 ${cfg.agentClient.endpoint || "空"}）`);
+    } else {
+      const endpointPort = Number(endpoint[2]);
+      if (!Number.isInteger(endpointPort) || endpointPort < 1 || endpointPort > 65535) {
+        errors.push(`AGENT_CLIENT_ENDPOINT 的端口必须是 1..65535（当前 ${String(endpoint[2])}）`);
+      }
+    }
+  }
+
+  // 压缩包物料化：启用且配了物料化时，各上限必须为正、目录非空。
+  if (cfg.files.enabled && cfg.files.materialize) {
+    if (!cfg.files.dir) errors.push("FILES_MATERIALIZE=true 但 FILES_DIR 为空");
+    const settings: [string, number][] = [
+      ["FILES_MAX_BYTES", cfg.files.maxBytes],
+      ["FILES_MAX_FILES", cfg.files.maxFiles],
+      ["FILES_EXTRACT_MAX_BYTES", cfg.files.extractMaxBytes],
+      ["FILES_EXTRACT_MAX_ENTRIES", cfg.files.extractMaxEntries],
+      ["FILES_EXTRACT_MAX_FILE_BYTES", cfg.files.extractMaxFileBytes],
+      ["FILES_KEEP_MS", cfg.files.keepMs],
+      ["FILES_STORE_MAX_BYTES", cfg.files.storeMaxBytes],
+      ["FILES_SWEEP_MS", cfg.files.sweepMs],
+      ["FILES_TIMEOUT_MS", cfg.files.timeoutMs],
+    ];
+    const invalid = settings.filter(([, value]) => !(value > 0));
+    if (invalid.length > 0) {
+      errors.push(`FILES_MATERIALIZE=true 但以下配置必须为正数：${invalid.map(([name]) => name).join("、")}`);
+    }
+  }
+
+  // 表情包归档上限必须为正，否则归档裁剪逻辑会异常。
+  if (cfg.stickers.enabled && !(cfg.stickers.archiveMax > 0)) {
+    errors.push(`STICKERS_ARCHIVE_MAX 必须为正数（当前 ${cfg.stickers.archiveMax}）`);
+  }
+
+  // 累计强制回复：缺项或配错会让「开了却没生效」被无声忽略。
+  if (cfg.gate.forceReply.enabled) {
+    if (cfg.gate.forceReply.messages <= 0) {
+      errors.push("GATE_FORCE_REPLY_ENABLED=true 但 GATE_FORCE_REPLY_MESSAGES 必须为正数");
+    }
+    if (cfg.gate.forceReply.groups.size === 0) {
+      errors.push("GATE_FORCE_REPLY_ENABLED=true 但 GATE_FORCE_REPLY_GROUPS 为空");
+    }
+    // 生效群必须都在 BOT_GROUPS 内，否则机器人本就不参与该群，配了也不会生效。
+    const outside = [...cfg.gate.forceReply.groups].filter((id) => !cfg.bot.groups.has(id));
+    if (outside.length > 0) {
+      errors.push(`GATE_FORCE_REPLY_GROUPS 含不在 BOT_GROUPS 内的群：${outside.join(",")}`);
+    }
+  }
+
+  // 会话历史：maxAgeMs 0 表示关闭按时间裁剪；上下文窗口不能超过保留环（否则会被静默裁掉）。
+  if (cfg.history.maxAgeMs < 0) {
+    errors.push(`HISTORY_MAX_AGE_MS 必须 >= 0（0 表示关闭按时间裁剪），当前为 ${cfg.history.maxAgeMs}`);
+  }
+  const historyWindows: [string, number][] = [
+    ["HISTORY_CONTEXT_MESSAGES", cfg.history.contextMessages],
+    ["DECIDER_CONTEXT_MESSAGES", cfg.history.deciderContextMessages],
+    ["DECIDER_USER_CONTEXT_MESSAGES", cfg.history.deciderUserContextMessages],
+    ["HISTORY_USER_CONTEXT_MESSAGES", cfg.history.userContextMessages],
+  ];
+  const overHistory = historyWindows.filter(([, size]) => size > cfg.history.maxMessages);
+  if (overHistory.length > 0) {
+    errors.push(
+      `以下上下文窗口超过 HISTORY_MAX_MESSAGES=${cfg.history.maxMessages}，会被静默裁剪：${overHistory
+        .map(([name, size]) => `${name}=${size}`)
+        .join("、")}`,
+    );
+  }
+
+  // 封禁判定早于管理员判定：误封管理员等于把唯一的管理入口锁死（只能手改 .env 才能救）。
+  const lockedOut = [...cfg.bot.bannedUsers].filter((id) => cfg.bot.adminUsers.has(id));
+  if (lockedOut.length > 0) {
+    errors.push(
+      `BOT_BANNED_USERS 与 BOT_ADMIN_USERS 有交集：${lockedOut.join(",")}（封禁判定早于管理员判定，会把自己锁在外面）`,
+    );
+  }
+
+  return errors;
+}

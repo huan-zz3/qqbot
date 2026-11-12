@@ -12,7 +12,8 @@ import { statSync } from "node:fs";
 
 import { ClientFileServer } from "./agent-client/file-server.js";
 import { AgentClientServer } from "./agent-client/server.js";
-import { config } from "./config.js";
+import { config, configBuildMeta } from "./config.js";
+import { validateConfig } from "./config-validate.js";
 import { ChatRuntime, MEDIA_WAIT_MS } from "./chat/runtime.js";
 import { extractRar } from "./chat/extract-rar.js";
 import { extractZip } from "./chat/extract-zip.js";
@@ -22,9 +23,9 @@ import { Materials } from "./chat/materials.js";
 import { MemoryStore } from "./chat/memory.js";
 import { PowerSwitch } from "./chat/power.js";
 import { StickerStore, describeSticker } from "./chat/stickers.js";
-import { VOICE_EMOTIONS } from "./chat/voice.js";
 import { createDecider, type Decider } from "./decider/client.js";
 import { errorText } from "./errors.js";
+import { takeEnvWarnings } from "./env-file.js";
 import { CronExecutor } from "./exec/cron-exec.js";
 import { DEEPSEEK_MODEL, completeJson } from "./llm/deepseek.js";
 import { VISION_MODEL, describeImage } from "./llm/vision.js";
@@ -44,82 +45,22 @@ async function main(): Promise<void> {
   // 最早安装代理：让后续所有 fetch（含 decider）都走 PROXY_URL；留空则直连。
   const proxyOn = installProxy(config.proxy.url);
 
-  // 没有 DeepSeek key 无法回话，直接以非零码退出。
-  if (!config.deepseek.apiKey) {
-    logger.error("缺少 DEEPSEEK_API_KEY");
-    process.exit(1);
+  // .env 加载期的 warning，以及被静默回退成默认值的非法环境变量（/重载 会直接拒绝这类值）。
+  for (const warning of takeEnvWarnings()) logger.warn(`[config] ${warning}`);
+  const meta = configBuildMeta();
+  if (meta.issues.length > 0) {
+    logger.warn(`[config] 以下环境变量值非法（启动按默认值处理，/重载 会直接拒绝）：${meta.issues.join("；")}`);
   }
 
-  // 图像识别：只要开启任一识图功能（图片 / 表情包识别），就必须配好独立的识图后端，否则启动即退出，
-  // 绝不静默失效（否则会表现为「图片一直没描述」却查不出原因）。都不需要识图时（表情包识别关闭、图片关闭）无需 key。
+  // 图像识别是否启用：只用于启动日志；具体校验在 config-validate.ts。
+  // 只要开启任一识图功能（图片 / 表情包识别），就必须配好独立的识图后端，绝不静默失效。
   const visionNeeded = config.images.enabled || (config.stickers.enabled && config.stickers.recognize);
-  if (visionNeeded) {
-    if (!config.vision.apiKey) {
-      logger.error("IMAGES_ENABLED、或 STICKERS_ENABLED 且 STICKERS_RECOGNIZE_ENABLED 已开启，但缺少 VISION_API_KEY");
-      process.exit(1);
-    }
-    if (!["low", "high", "auto"].includes(config.vision.detail)) {
-      logger.error(`VISION_DETAIL 只能是 low/high/auto（当前 ${config.vision.detail}）`);
-      process.exit(1);
-    }
-    if (!(config.vision.timeoutMs > 0) || !(config.vision.maxTokens > 0)) {
-      logger.error(
-        `VISION_TIMEOUT_MS 与 VISION_MAX_TOKENS 必须为正数（当前 ${config.vision.timeoutMs} / ${config.vision.maxTokens}）`,
-      );
-      process.exit(1);
-    }
-    // 识图超时必须小于媒体补全等待上限，否则批次会先因 MEDIA_WAIT_MS 到点而放弃识图，永远等不到描述。
-    if (config.vision.timeoutMs >= MEDIA_WAIT_MS) {
-      logger.error(
-        `VISION_TIMEOUT_MS（当前 ${config.vision.timeoutMs}）必须小于媒体补全等待上限 ${MEDIA_WAIT_MS}，否则识图会被提前截断`,
-      );
-      process.exit(1);
-    }
-  }
 
-  // 语音合成：启用时必须配好 MiniMax 参数，否则启动即退出，绝不静默失效（会表现为「该发语音却发了文字」）。
-  if (config.voice.enabled) {
-    if (!config.voice.apiKey) {
-      logger.error("VOICE_ENABLED 已开启，但缺少 VOICE_API_KEY");
-      process.exit(1);
-    }
-    if (!config.voice.voiceId) {
-      logger.error("VOICE_ENABLED 已开启，但缺少 VOICE_VOICE_ID");
-      process.exit(1);
-    }
-    if (!(config.voice.speed >= 0.5 && config.voice.speed <= 2)) {
-      logger.error(`VOICE_SPEED 必须在 [0.5, 2] 之间（当前 ${config.voice.speed}）`);
-      process.exit(1);
-    }
-    if (!(config.voice.vol > 0 && config.voice.vol <= 10)) {
-      logger.error(`VOICE_VOL 必须在 (0, 10] 之间（当前 ${config.voice.vol}）`);
-      process.exit(1);
-    }
-    if (!(config.voice.pitch >= -12 && config.voice.pitch <= 12)) {
-      logger.error(`VOICE_PITCH 必须在 [-12, 12] 之间（当前 ${config.voice.pitch}）`);
-      process.exit(1);
-    }
-    if (!Number.isInteger(config.voice.pitch)) {
-      logger.error(`VOICE_PITCH 必须是整数（当前 ${config.voice.pitch}）`);
-      process.exit(1);
-    }
-    try {
-      new URL(config.voice.apiUrl);
-    } catch {
-      logger.error(`VOICE_API_URL 不是合法的 URL（当前 ${config.voice.apiUrl}）`);
-      process.exit(1);
-    }
-    if (!(config.voice.maxSeconds > 0) || !(config.voice.timeoutMs > 0)) {
-      logger.error(
-        `VOICE_MAX_SECONDS 与 VOICE_TIMEOUT_MS 必须为正数（当前 ${config.voice.maxSeconds} / ${config.voice.timeoutMs}）`,
-      );
-      process.exit(1);
-    }
-    // 空值表示不指定情绪（由 MiniMax 自动匹配）；写了就必须是已知情绪，否则请求会被服务端拒绝。
-    if (config.voice.emotion && !(VOICE_EMOTIONS as readonly string[]).includes(config.voice.emotion)) {
-      logger.error(`VOICE_EMOTION 只能是 ${VOICE_EMOTIONS.join("/")} 之一或留空（当前 ${config.voice.emotion}）`);
-      process.exit(1);
-    }
+  // 纯配置校验统一交给 config-validate.ts（启动与 /重载 共用同一套规则）。
+  const configErrors = validateConfig(config, MEDIA_WAIT_MS);
+  if (configErrors.length > 0) {
+    for (const message of configErrors) logger.error(message);
+    process.exit(1);
   }
 
   // decider 是可选组件：显式开关关闭、或 apiUrl/apiKey/model 缺任一项，都为 undefined，后续 gate 走规则兜底路径。
@@ -139,22 +80,6 @@ async function main(): Promise<void> {
       logger.warn(`未配置 ${missingDecider}：decider 不可用，走规则兜底（只在被 @ / 被回复 / GATE_DIRECT_USERS 命中时发言）`);
     } else {
       decider = createDecider();
-    }
-  }
-
-  // decider 可用时，should_reply 的正文 / true / false 完全取自 GATE_REPLY_*，缺任一即退出：
-  // 代码已无内置文案，空值会让判定失去依据、且不会自愈，必须在启动时暴露而非静默。
-  if (decider) {
-    const missingReplyPrompts = [
-      !config.gate.replyPrompt.question && "GATE_REPLY_QUESTION_PROMPT",
-      !config.gate.replyPrompt.true && "GATE_REPLY_TRUE_PROMPT",
-      !config.gate.replyPrompt.false && "GATE_REPLY_FALSE_PROMPT",
-    ]
-      .filter(Boolean)
-      .join("/");
-    if (missingReplyPrompts) {
-      logger.error(`decider 可用但未配置 ${missingReplyPrompts}：should_reply 文案无来源，拒绝启动`);
-      process.exit(1);
     }
   }
 
@@ -184,22 +109,6 @@ async function main(): Promise<void> {
       logger.error("OPENCODE_ENABLED=true 但未配置任何目录（OPENCODE_CWD / OPENCODE_DIRS 均为空）");
       process.exit(1);
     }
-    // 超时策略必须自洽：空闲超时要为正且短于总超时，否则它永不触发（配置无效）。
-    if (config.opencode.idleTimeoutMs <= 0 || config.opencode.idleTimeoutMs >= config.opencode.timeoutMs) {
-      logger.error(
-        `OPENCODE_IDLE_TIMEOUT_MS 必须为正且小于 OPENCODE_TIMEOUT_MS（当前 ${config.opencode.idleTimeoutMs} / ${config.opencode.timeoutMs}）`,
-      );
-      process.exit(1);
-    }
-    if (config.opencode.retryMax < 1) {
-      logger.error(`OPENCODE_RETRY_MAX 必须为正（当前 ${config.opencode.retryMax}）`);
-      process.exit(1);
-    }
-    // 全局并发上限必须是正整数（会话内串行不受它影响），否则调度器无法工作。
-    if (!Number.isInteger(config.opencode.maxConcurrency) || config.opencode.maxConcurrency < 1) {
-      logger.error(`OPENCODE_MAX_CONCURRENCY 必须为正整数（当前 ${config.opencode.maxConcurrency}）`);
-      process.exit(1);
-    }
     opencode = new OpenCodeAgent({
       command: config.opencode.command,
       args: config.opencode.args,
@@ -215,58 +124,10 @@ async function main(): Promise<void> {
     });
   }
 
-  // 远程 Agent 客户端：启用时逐项校验，任一不过即退出（不静默失效）。端口、PSK 形状、
-  // 压缩包存在性、超时预算与 endpoint 形状都必须自洽，否则表现为「opencode 调不到工具」或启动才炸。
+  // 远程 Agent 客户端：配置形状由 config-validate.ts 统一校验；这里只确认客户端压缩包真实存在。
   let agentClient: AgentClientServer | undefined;
   let clientFiles: ClientFileServer | undefined;
   if (config.agentClient.enabled) {
-    const ports: [string, number][] = [
-      ["AGENT_CLIENT_PORT", config.agentClient.port],
-      ["AGENT_CLIENT_MCP_PORT", config.agentClient.mcpPort],
-      ["AGENT_CLIENT_FILE_PORT", config.agentClient.filePort],
-    ];
-    for (const [name, value] of ports) {
-      if (!Number.isInteger(value) || value < 1 || value > 65535) {
-        logger.error(`${name} 必须是 1..65535 的整数（当前 ${value}）`);
-        process.exit(1);
-      }
-    }
-    if (new Set(ports.map(([, value]) => value)).size !== ports.length) {
-      logger.error(
-        `AGENT_CLIENT_PORT / AGENT_CLIENT_MCP_PORT / AGENT_CLIENT_FILE_PORT 不能相同（当前 ${ports
-          .map(([, value]) => value)
-          .join(" / ")}）`,
-      );
-      process.exit(1);
-    }
-    if (!/^[0-9a-fA-F]{64}$/.test(config.agentClient.psk)) {
-      logger.error("AGENT_CLIENT_PSK 必须是 64 个 hex 字符（32 字节）");
-      process.exit(1);
-    }
-    const positives: [string, number][] = [
-      ["AGENT_CLIENT_CODE_GRACE_MS", config.agentClient.graceMs],
-      ["AGENT_CLIENT_MAX_CLIENTS", config.agentClient.maxClients],
-      ["AGENT_CLIENT_CALL_TIMEOUT_MS", config.agentClient.callTimeoutMs],
-      ["AGENT_CLIENT_PSH_TIMEOUT_MS", config.agentClient.pshTimeoutMs],
-      ["AGENT_CLIENT_MAX_OUTPUT_CHARS", config.agentClient.maxOutputChars],
-    ];
-    for (const [name, value] of positives) {
-      if (!Number.isInteger(value) || value <= 0) {
-        logger.error(`${name} 必须是正整数（当前 ${value}）`);
-        process.exit(1);
-      }
-    }
-    // 服务端调用超时必须大于客户端 psh 超时，否则服务端先放弃、客户端还在跑那条命令。
-    if (config.agentClient.pshTimeoutMs >= config.agentClient.callTimeoutMs) {
-      logger.error(
-        `AGENT_CLIENT_PSH_TIMEOUT_MS（当前 ${config.agentClient.pshTimeoutMs}）必须小于 AGENT_CLIENT_CALL_TIMEOUT_MS（当前 ${config.agentClient.callTimeoutMs}）`,
-      );
-      process.exit(1);
-    }
-    if (!config.agentClient.file) {
-      logger.error("AGENT_CLIENT_ENABLED=true 但 AGENT_CLIENT_FILE 为空（客户端压缩包路径）");
-      process.exit(1);
-    }
     try {
       if (!statSync(config.agentClient.file).isFile()) {
         logger.error(`AGENT_CLIENT_FILE 不是文件：${config.agentClient.file}`);
@@ -274,16 +135,6 @@ async function main(): Promise<void> {
       }
     } catch (error) {
       logger.error(`AGENT_CLIENT_FILE 指向的客户端压缩包不存在：${config.agentClient.file}（${errorText(error)}）`);
-      process.exit(1);
-    }
-    const endpoint = /^tcp:\/\/([^\s/:]+):(\d+)$/.exec(config.agentClient.endpoint);
-    if (!endpoint) {
-      logger.error(`AGENT_CLIENT_ENDPOINT 必须形如 tcp://host:port（当前 ${config.agentClient.endpoint || "空"}）`);
-      process.exit(1);
-    }
-    const endpointPort = Number(endpoint[2]);
-    if (!Number.isInteger(endpointPort) || endpointPort < 1 || endpointPort > 65535) {
-      logger.error(`AGENT_CLIENT_ENDPOINT 的端口必须是 1..65535（当前 ${String(endpoint[2])}）`);
       process.exit(1);
     }
 
@@ -326,36 +177,7 @@ async function main(): Promise<void> {
     logger.warn("agent-client 已启用但 opencode 未启用：客户端压缩包能发给群友，但模型没有 opencode 工具，配对码无处可用。");
   }
 
-  // 压缩包物料化：启用且配了物料化时，各上限必须为正、目录非空，否则启动即报错退出（不静默失效）。
-  if (config.files.enabled && config.files.materialize) {
-    if (!config.files.dir) {
-      logger.error("FILES_MATERIALIZE=true 但 FILES_DIR 为空");
-      process.exit(1);
-    }
-    const settings: [string, number][] = [
-      ["FILES_MAX_BYTES", config.files.maxBytes],
-      ["FILES_MAX_FILES", config.files.maxFiles],
-      ["FILES_EXTRACT_MAX_BYTES", config.files.extractMaxBytes],
-      ["FILES_EXTRACT_MAX_ENTRIES", config.files.extractMaxEntries],
-      ["FILES_EXTRACT_MAX_FILE_BYTES", config.files.extractMaxFileBytes],
-      ["FILES_KEEP_MS", config.files.keepMs],
-      ["FILES_STORE_MAX_BYTES", config.files.storeMaxBytes],
-      ["FILES_SWEEP_MS", config.files.sweepMs],
-      ["FILES_TIMEOUT_MS", config.files.timeoutMs],
-    ];
-    const invalid = settings.filter(([, value]) => !(value > 0));
-    if (invalid.length > 0) {
-      logger.error(`FILES_MATERIALIZE=true 但以下配置必须为正数：${invalid.map(([name]) => name).join("、")}`);
-      process.exit(1);
-    }
-  }
-
   // 表情包库：从磁盘加载已收藏的表情与描述（写描述用识图模型；识别开关关闭时只读，不写描述）。
-  // 归档上限必须为正，否则归档裁剪逻辑会异常（不静默失效）。
-  if (config.stickers.enabled && !(config.stickers.archiveMax > 0)) {
-    logger.error(`STICKERS_ARCHIVE_MAX 必须为正数（当前 ${config.stickers.archiveMax}）`);
-    process.exit(1);
-  }
   let stickers: StickerStore | undefined;
   if (config.stickers.enabled) {
     stickers = new StickerStore(
@@ -393,12 +215,20 @@ async function main(): Promise<void> {
   const client = new NapcatClient((event) => {
     // 消息事件进聊天与群管理流程；入群通知交给入群欢迎；其余事件（心跳/生命周期等）忽略。
     if (isMessageEvent(event)) {
+      // 封禁早于管理员判定：被封禁者（管理员除外）的消息不进历史/decider/记忆/群管理。
+      if (config.bot.bannedUsers.has(event.user_id) && !config.bot.adminUsers.has(event.user_id)) {
+        logger.debug(`[ban] 忽略封禁用户消息 ${event.user_id}（${event.message_type}）`);
+        return;
+      }
       // 同一条消息既进聊天流程也进群管理流程；群管理命中会通过 handoff 让聊天跳过该批回复。
       runtime?.handle(event);
       moderation?.handle(event);
       return;
     }
-    if (isGroupIncreaseEvent(event)) welcome?.handle(event);
+    if (isGroupIncreaseEvent(event)) {
+      if (config.bot.bannedUsers.has(event.user_id)) return;
+      welcome?.handle(event);
+    }
   });
   // 压缩包物料化：下载后端（FileStore）与解压驱动；FILES_ENABLED / FILES_MATERIALIZE 都开才创建。
   // 与 OPENCODE_ENABLED 解耦：即使没开 opencode，也按物料化开关独立决定是否下载解压。
@@ -508,49 +338,10 @@ async function main(): Promise<void> {
     cronExec.start();
   }
 
-  // 累计强制回复：启用时逐项校验，缺项或配错即报错退出，避免「开了却没生效」被无声忽略。
-  if (config.gate.forceReply.enabled) {
-    if (config.gate.forceReply.messages <= 0) {
-      logger.error("GATE_FORCE_REPLY_ENABLED=true 但 GATE_FORCE_REPLY_MESSAGES 必须为正数");
-      process.exit(1);
-    }
-    if (config.gate.forceReply.groups.size === 0) {
-      logger.error("GATE_FORCE_REPLY_ENABLED=true 但 GATE_FORCE_REPLY_GROUPS 为空");
-      process.exit(1);
-    }
-    // 生效群必须都在 BOT_GROUPS 内，否则机器人本就不参与该群，配了也不会生效。
-    const outside = [...config.gate.forceReply.groups].filter((id) => !config.bot.groups.has(id));
-    if (outside.length > 0) {
-      logger.error(`GATE_FORCE_REPLY_GROUPS 含不在 BOT_GROUPS 内的群：${outside.join(",")}`);
-      process.exit(1);
-    }
-  }
-
-  // 会话历史的时间上限：0 表示关闭；负数或非数字直接退出，避免配错被 num() 静默回退成默认值。
+  // 会话历史的时间上限：0 表示关闭；非数字直接退出（交给 num() 会静默回退成默认值）。
   const rawMaxAge = process.env.HISTORY_MAX_AGE_MS?.trim();
   if (rawMaxAge && !Number.isFinite(Number(rawMaxAge))) {
     logger.error(`HISTORY_MAX_AGE_MS 不是有效数字：${rawMaxAge}`);
-    process.exit(1);
-  }
-  if (config.history.maxAgeMs < 0) {
-    logger.error(`HISTORY_MAX_AGE_MS 必须 >= 0（0 表示关闭按时间裁剪），当前为 ${config.history.maxAgeMs}`);
-    process.exit(1);
-  }
-
-  // 上下文窗口不能超过会话保留环，否则会被静默裁掉、看起来「配了却没生效」。
-  const historyWindows: [string, number][] = [
-    ["HISTORY_CONTEXT_MESSAGES", config.history.contextMessages],
-    ["DECIDER_CONTEXT_MESSAGES", config.history.deciderContextMessages],
-    ["DECIDER_USER_CONTEXT_MESSAGES", config.history.deciderUserContextMessages],
-    ["HISTORY_USER_CONTEXT_MESSAGES", config.history.userContextMessages],
-  ];
-  const overHistory = historyWindows.filter(([, size]) => size > config.history.maxMessages);
-  if (overHistory.length > 0) {
-    logger.error(
-      `以下上下文窗口超过 HISTORY_MAX_MESSAGES=${config.history.maxMessages}，会被静默裁剪：${overHistory
-        .map(([name, size]) => `${name}=${size}`)
-        .join("、")}`,
-    );
     process.exit(1);
   }
 
@@ -571,7 +362,7 @@ async function main(): Promise<void> {
     [config.opencode.inputPrefix && "pre", config.opencode.inputSuffix && "suf"].filter(Boolean).join("+") || "off";
   const voice = config.voice.enabled ? `on(${config.voice.model}/${config.voice.voiceId}/${config.voice.maxSeconds}s)` : "off";
   logger.info(
-    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} model=${DEEPSEEK_MODEL} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} force_reply=${config.gate.forceReply.enabled ? `${[...config.gate.forceReply.groups].join(",")}@${config.gate.forceReply.messages}` : "off"} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} power=${power.on ? "on" : "off"}`,
+    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} model=${DEEPSEEK_MODEL} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} force_reply=${config.gate.forceReply.enabled ? `${[...config.gate.forceReply.groups].join(",")}@${config.gate.forceReply.messages}` : "off"} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} power=${power.on ? "on" : "off"}`,
   );
 
   client.connect();

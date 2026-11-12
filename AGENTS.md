@@ -19,7 +19,9 @@
 
 ## 容易踩的坑
 
-- **`config.ts` 在 import 时就把 `process.env` 读进 `config` 常量**（含 `dotenv.config()`）。改 env 必须在 import 之前；测试因此先在顶部 `process.env.X = ...`，再用 `await import("../src/chat/gate.js")` 动态引入被测模块（见 `tests/gate.test.ts`）。`pnpm test` 下 `NODE_TEST_CONTEXT` 被置位，故意不读本地 `.env`。**`BOT_PERSONA_FILE` 指向的人设文件同样在 import 时读取**（相对路径相对进程启动目录），读不到即抛错终止启动，不静默回退。人设分两层：`BOT_PERSONA` 是内联身份（进回复提示词「你是「名字」，…」半句），`BOT_PERSONA_FILE` 是行为准则（作为回复提示词的**独立段落**“必须遵守的人设与行为准则”，不与身份句混写）。代码不内置默认人设文案。**decider 的输入不含人设**（`state.bot` 只有 `name`/`aliases`，`config.bot.persona` 合并值已删除）。
+- **配置在 import 时构建一次，`/重载` 时原地重建**：`src/config.ts` 的 `buildConfig()` 读 `process.env` 生成唯一的 `export const config`（对象身份不变，20 个文件直接引用它）；`.env` 的加载全部搬进 `src/env-file.ts`（`initEnvFile()` 在 config.ts 模块顶部先于 build 调用，别依赖 import 求值顺序）。**两本账**：`baseline` = 注入前的真实进程环境（systemd `Environment=` 等），`.env` 里的同名键不覆盖它；`injected` = 当前由 `.env` 注入的值（要存值，重载 diff 要用）。测试先在顶部 `process.env.X = ...`，再用 `await import("../src/chat/gate.js")` 动态引入被测模块（见 `tests/gate.test.ts`）；`pnpm test` 下 `NODE_TEST_CONTEXT` 被置位，故意不读本地 `.env`。**`BOT_PERSONA_FILE` 指向的人设文件同样在 import 时读取**（相对路径相对进程启动目录），读不到即抛错终止启动，不静默回退。人设分两层：`BOT_PERSONA` 是内联身份（进回复提示词「你是「名字」，…」半句），`BOT_PERSONA_FILE` 是行为准则（作为回复提示词的**独立段落**“必须遵守的人设与行为准则”，不与身份句混写）。代码不内置默认人设文案。**decider 的输入不含人设**（`state.bot` 只有 `name`/`aliases`，`config.bot.persona` 合并值已删除）。
+- **`/重载`（仅管理员私聊）**：`config-reload.ts` 同步执行「读 `.env` → `buildConfig()` → `config-validate.ts` 校验 → `applyConfig()` 原地深赋值」。失败**整批拒绝**：回滚 `process.env`（用 `delete`，绝不写字符串 `"undefined"`），`config` 保持旧值；`.env` 不存在/读不到也拒绝（否则会把配置误清成默认）。**`applyConfig` 对数组与 Set 整体替换**（`config.opencode.args`、`config.exec.jobs` 被构造器长期持有，`splice`/`clear+add` 会让它们"半生效"），只对普通对象递归。`RESTART_ONLY_KEYS` 是**静态清单**：启动时注入构造器的字段（连接/端点/`*_DIR`/`*_FILE`/`HISTORY_MAX_*`/各 `*_ENABLED`/`SCHEDULE_*`/`EXEC_*`）改 `.env` 不会真正生效，只在回复里报"需重启"，**新增这类变量时必须同步清单**。`LOG_LEVEL` 为了让其热生效，logger 改成每次 `emit()` 现算阈值。`str/num/bool/idSet` 现在把 `usedKeys` 与非法值 `issues` 记进 `configBuildMeta()`：启动只 warn（保持原有启动行为），重载时 issues 直接拒绝，不再"静默回退默认值"。重载与封禁全程同步（Node 单线程天然串行，别改成 await 读写），`runtime.ts` 另有 `configBusy` 重入守卫。
+- **封禁名单（`BOT_BANNED_USERS`）**：唯一权威是 `.env`，启动读进 `config.bot.bannedUsers`。管理员私聊 `/封禁 <QQ>` / `/解封 <QQ>`（裸 `/封禁` 列名单）经 `chat/bans.ts` → `env-file.ts` 的 `writeEnvKey` **按行原地改写**：更新全部同名行（dotenv 最后一行生效，只改第一行会"文件改了、运行时没改"）、保留 `export ` 前缀/注释/CRLF/文件 mode，符号链接写到 `realpath`，临时文件 + `rename` 原子替换；值含 `#`/空格/引号时加双引号。落盘成功后**先直接改内存**再调 `reloadConfig()` 收其它键——其余键配坏导致整份重载被拒时封禁照样已生效，回复必须如实说明，不能谎报失败或成功。**基线取 `.env` 文件内容而不是内存快照**（`parseEnvFile`）：用户可能手改名单但没 `/重载`，用内存算 `next` 再整行覆盖会静默抹掉手写项（等于静默解封）；文件里有非法项时拒绝并点名，不静默丢弃。判定在 `index.ts` 消息分发处早退（`banned.has(uid) && !adminUsers.has(uid)`），`isGroupIncreaseEvent` 分支也要挡；被挡的消息不进历史/decider/记忆/强制计数/群管理。**禁止封禁管理员或机器人自己**（指令拒绝 + `validateConfig` 对 `banned ∩ admin` 报错）：封禁判定早于管理员判定，误封唯一管理员就只能手改 `.env`。
 - ESM + `NodeNext`：**import 必须带 `.js` 后缀**（`import { config } from "./config.js"`），即使源文件是 `.ts`。
 - 挂了工具时，DeepSeek 要求把前序 assistant 回合的 `reasoning_content` 原样回传，否则 400（`llm/deepseek.ts` 的 `chatWithTools`）。
 - 工具轮数**按组各自独立计数**：联网搜索（`SEARCH_MAX_TOOL_ROUNDS`）与 opencode（`OPENCODE_MAX_TOOL_ROUNDS`）各是一个工具组，某组用满只撤该组、并追加一条 user 提示告知该工具本轮起不可用，另一组不受影响；两组都用满才不再挂工具、并额外追加一条 user 收尾指令要求模型纯文本作答（该轮若模型仍返回 `tool_calls` 就不再执行、直接取其文本）。总轮数上限=两组之和，某轮同时调两组则两组各计一轮。原因：模型曾把工具调用语法（`function_calls`/`invoke`/`<|DSML|>`）当普通文本写出，被下游按行当聊天消息发了出去。
@@ -55,10 +57,10 @@
 
 ## 目录
 
-- `src/index.ts` 启动、依赖组装；`src/config.ts` 环境变量（`str`/`num`/`bool`/`list`/`textFile` 助手；`textFile` 供 `BOT_PERSONA_FILE` 读行为准则）。
+- `src/index.ts` 启动、依赖组装；`src/config.ts` 环境变量（`str`/`num`/`bool`/`list`/`idSet`/`textFile` 助手 + `buildConfig`/`applyConfig`/`configBuildMeta`；`textFile` 供 `BOT_PERSONA_FILE` 读行为准则）；`src/env-file.ts` `.env` 读取与原子改写（`writeEnvKey`）；`src/config-validate.ts` 启动与 `/重载` 共用的纯配置校验；`src/config-reload.ts` `/重载` 实现（含 `RESTART_ONLY_KEYS`）。
 - `src/prompt-dump.ts` 调试落盘：`PROMPT_DUMP_DIR` 非空时，把送给 decider / 回复模型的完整请求体每次请求写一个 JSON 文件（文件名含东八区时间戳+序号+类型标签）。纯旁路：关闭时零开销，I/O 失败只记 warn，绝不影响请求。`complete()` 一处覆盖回复/记忆/learn-history，`decider/client.ts` 一处覆盖发言判定与群管理。
 - `src/napcat/` WS 客户端、OneBot 类型、消息段渲染、QQ 表情表。
-- `src/chat/gate.ts` decider 问题与阈值、无 decider 兜底、`ctx.force` 强制回复；`runtime.ts` 会话防抖/判断/回复/发送/触发记忆、`sinceBot` 累计计数。
+- `src/chat/gate.ts` decider 问题与阈值、无 decider 兜底、`ctx.force` 强制回复；`runtime.ts` 会话防抖/判断/回复/发送/触发记忆、`sinceBot` 累计计数、管理员指令（`/启动` `/停止` `/重载` `/封禁` `/解封`）；`bans.ts` 封禁名单（写回 `.env` 并即时生效）。
 - `src/decider/questions.ts` 通用判定输入/问题类型与 noul 构造；`client.ts` 通用判定请求（POST state + questions，端点/密钥/模型来自 `config.decider`）。
 - `src/chat/reply.ts` 提示词、输出解析、分条或合并转发（超阈值时第一条文本单独发、从第二条起才合并，表情包始终排在转发之后）；`stickers.ts`/`images.ts`/`media.ts` 表情包与图片。
 - `src/chat/voice.ts` 语音标记解析/朗读文本清洗/按语速切分（纯逻辑）；`src/llm/tts.ts` MiniMax 语音合成（独立后端，与回复模型/识图互不引用）。
