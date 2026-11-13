@@ -24,7 +24,7 @@
 - 发语音：模型在回复里单独写一行 `[语音]`（或 `[语音:happy]` 指定情绪），这一行就由 MiniMax 语音合成念出来，不再发文字；太长会按句拆成几条语音。
 - 连发多条，长了就合并转发：每行一条消息，按打字速度间隔发出；回复长到超过 5 行或 300 字时，第一条文本单独发出，从第二条起合并成一条转发，不刷屏。
 - 联网搜索：decider 觉得可能需要查资料时，把一个远程 MCP 搜索服务器（多引擎搜索 + 抓取网页正文）暴露的工具挂给模型，搜不搜、抓不抓由模型决定。
-- 只读问代码（可选）：让模型在预定义的代码仓库里检索、阅读并回答问题（`opencode acp`，可用短名切换仓库）。只读由三重保障：不声明 fs 能力、拒绝一切权限请求、子进程注入只读配置 deny 掉写/命令/联网类工具。群友发来的 zip/rar 日志会被解压到本地目录，模型可让 opencode 去读（见「聊天压缩包联动」）。
+- 只读取证（可选）：让模型在预定义仓库里检索代码、并按日志推断排障（`opencode acp`，可用短名切换仓库）。支持范围分级：任意模组或游戏本体的启动失败 / 崩溃 / 报错都做**初步探查**（只依据日志、配置、客户端输出推断）；只有登记了源码的仓库（本机是小修小补、城池关隘）才能对照源码**精确定位**。只读由三重保障：不声明 fs 能力、拒绝一切权限请求、子进程注入只读配置 deny 掉写/命令/联网类工具。群友发来的 zip/rar 日志会被解压到本地目录，模型可让 opencode 去读（见「聊天压缩包联动」）。
 - 长期记忆：按人记住聊过的事，群聊和私聊分开记；私聊里说的，到群里它也知道，提不提由它自己判断。
 - @ 显示名字：被 @ 的人显示群名片，不会把 QQ 号念出来；它回复里写的 `@名字` 会发成真正的 @。
 - 分得清谁在对谁说：聊天记录写成 `说话人 → 对象：正文（引用 某人的「原文」）`，对象来自 @、再退到被引用消息的作者；decider 的输入里也有 `to` / `quoting`。回复机器人的消息却在 @ 别人，就是在跟那个人说。
@@ -149,12 +149,21 @@ journalctl -u qqbot -f -o cat   # 看每条消息的 decider 分数和决定
 
 ### 5. 只读 OpenCode（可选）
 
-给模型加一个在预定义代码仓库里检索、阅读并回答问题的能力，底层是 `opencode acp`（见 [ACP 文档](https://opencode.ai/v2/docs/cli/acp/)）。它是**只读**的，一共三重保障：客户端不声明任何文件系统 / 终端能力；对所有权限请求一律拒绝；并且每个子进程都注入 `OPENCODE_CONFIG_CONTENT`，把 `edit` / `shell` / `execute`（Code Mode，能跑 JS + fetch）/ `webfetch` / `websearch` / `subagent` 直接 deny——被 deny 的工具根本不会挂给模型（实测不会弹权限询问）。因此 OpenCode 无法执行命令、改动文件或联网外传。
+给模型加一个「读代码 + 读日志」的取证能力：有源码的仓库可对照源码定位，无源码的对象只能按日志推断，底层是 `opencode acp`（见 [ACP 文档](https://opencode.ai/v2/docs/cli/acp/)）。它是**只读**的，一共三重保障：客户端不声明任何文件系统 / 终端能力；对所有权限请求一律拒绝；并且每个子进程都注入 `OPENCODE_CONFIG_CONTENT`，把 `edit` / `shell` / `execute`（Code Mode，能跑 JS + fetch）/ `webfetch` / `websearch` / `subagent` 直接 deny——被 deny 的工具根本不会挂给模型（实测不会弹权限询问）。因此 OpenCode 无法执行命令、改动文件或联网外传。
 
 前提：
 
 - 服务器上安装 [OpenCode](https://opencode.ai) 并完成 `opencode auth login`（用它自己的登录态，与本项目的 MCP 联网搜索无关）；
 - `.env` 里设 `OPENCODE_ENABLED=true`，并配置**至少一个**仓库目录：主目录 `OPENCODE_CWD=/绝对路径/到/仓库`（短名固定为 `default`），或用 `OPENCODE_DIRS=短名=绝对路径 ...` 追加更多仓库（逗号/空格分隔，路径不能含空格/逗号）。任一目录非绝对路径或不是已存在的目录时，启动会报错退出，不会静默失效。
+
+**支持范围分级**（只由提示词约束，不改变上面的只读硬限制）：
+
+| 级别 | 覆盖对象 | `directory` | 能否读源码 |
+|---|---|---|---|
+| 精确定位 | 小修小补、城池关隘 | `mutlilittlefixes` / `mapblockade` | 可以，结论给到文件 / 补丁 / 冲突点 |
+| 初步探查 | AnimusForge、其它任意模组、游戏本体 | `mutlilittlefixes`（**仅作工作目录**） | 不可以，只能读附加日志目录或客户端输出 |
+
+**AnimusForge 的源码仓库已关闭**，短名 `animusforge` 已从 `OPENCODE_DIRS` 移除——不要把过期快照留在目录清单里，否则模型会按已废弃的实现下结论。初步探查复用 `mutlilittlefixes` 当工作目录（`directory` 仍必填），靠 `OPENCODE_PROMPT` / `OPENCODE_INPUT_PREFIX` 明确「禁止把该目录里的源码当作证据」。整个分级没有任何代码分支，改范围只需改提示词与 `PERSONA.txt`。
 
 调用时由**模型用短名选择**要进入的仓库（工具参数 `directory` 为必填、取值限定为这些短名）；一次调用只进一个仓库。调用与否由模型自己决定；一次任务同步执行，超时会先取消再杀掉子进程。**同一会话（群 / 私聊）内的多次调用串行执行**（同一批里模型并发发起的多个 opencode 调用会依次跑完），**跨会话最多 `OPENCODE_MAX_CONCURRENCY` 个并发**（默认 3），超出的排队等待；排队时间不计入单次超时。白名单内的群 / 私聊都能触发，结果发在原会话。提示词里给模型的说明可用 `OPENCODE_PROMPT` 自定义，用来框定「什么情况下该调用」。可用 `OPENCODE_NOTICE_TEXT` 在探索开始时先发一条提示（例如「正在查看，请稍等…」），留空则不发；该提示会作为一条普通消息发出并写入会话历史，因此群聊里随后的正式回复可能带上对最后一条消息的引用。还可用 `OPENCODE_INPUT_PREFIX` / `OPENCODE_INPUT_SUFFIX` 把一段自定义文本拼进**送进 acp 的 prompt**（分别前置/后置，留空则不拼、不产生多余空行）；注意这与 `OPENCODE_PROMPT`（给回复模型看的工具说明）是两回事，后者不进 acp。
 
@@ -224,9 +233,9 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 | `GATE_FORCE_REPLY_MESSAGES` | 20 | 触发条数；启用时必须为正，否则启动报错退出 |
 | `DECIDER_ENABLED` | true | decider 总开关；设为 `false` 时即便端点/密钥/模型都配齐也不启用 decider，强制走规则兜底（只在被 @ / 被回复 / `GATE_DIRECT_USERS` 命中时发言），启动记一条 info 日志 |
 | `DECIDER_API_URL` / `DECIDER_MODEL` / `DECIDER_API_KEY` | Perplexity Decisions | 通用判定接口的端点 / 模型 / 密钥；`DECIDER_API_URL` 为空即停用 decider，退回规则兜底。`DECIDER_API_KEY` 可配多个（逗号/空格分隔），共用同一端点与模型：按顺序为优先级，某个失败就换下一个，成功者提升为最高优先级（仅进程内存，重启回到配置顺序） |
-| `OPENCODE_ENABLED` / `OPENCODE_CWD` | false / | 启用只读 OpenCode；`CWD` 是可访问的主仓库绝对路径（短名固定 `default`） |
-| `OPENCODE_DIRS` | | 追加的可访问仓库，每项 `短名=绝对路径`，逗号/空格分隔（路径不能含空格/逗号）；调用时模型用短名选择 |
-| `OPENCODE_PROMPT` | （内置只读说明） | 提示词里给模型的 opencode 说明，用来框定「什么情况下该调用」 |
+| `OPENCODE_ENABLED` / `OPENCODE_CWD` | false / | 启用只读 OpenCode；`CWD` 是可访问的主仓库绝对路径（短名固定 `default`），一般留空（无源码对象的初步探查复用已有仓库短名当工作目录） |
+| `OPENCODE_DIRS` | | 追加的可访问仓库，每项 `短名=绝对路径`，逗号/空格分隔（路径不能含空格/逗号）；调用时模型用短名选择。**只登记有源码、可精确定位的仓库**，已关闭 / 过期的源码快照不要登记 |
+| `OPENCODE_PROMPT` | （内置取证说明） | 提示词里给模型的 opencode 说明，用来框定「什么情况下该调用」与两级支持范围（有源码精确定位 / 无源码按日志初步探查） |
 | `OPENCODE_MODEL` | | 给 ACP 会话指定的模型（`provider/model`，如 `deepseek/deepseek-flash`）；留空用 opencode 自己的默认（可能很贵） |
 | `OPENCODE_TIMEOUT_MS` / `OPENCODE_IDLE_TIMEOUT_MS` / `OPENCODE_RETRY_MAX` | 180000 / 60000 / 2 | 总墙钟超时 / prompt 阶段无响应空闲超时（每收一条 `session/update` 重置，静默过久判卡死）/ 容忍的模型重试次数；空闲超时须为正且小于总超时、重试上限须为正，否则启动报错退出 |
 | `OPENCODE_MAX_CONCURRENCY` | 3 | 全局同时运行的 opencode 任务数上限；同一会话始终串行，跨会话最多这么多并发，超出的排队等待（排队不计入单次超时）。须为正整数，否则启动报错退出 |
