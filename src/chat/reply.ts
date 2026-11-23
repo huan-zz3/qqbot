@@ -2,9 +2,9 @@
  * reply.ts —— 回复生成与发送规划：构建提示词、解析模型输出、决定分条发送还是合并转发。
  *
  * 输出约定（与提示词一一对应）：
- * - 模型每行是一条消息；单独一行 [表情包#编号] 表示发收藏的表情包；
- *   聊天记录里的 [表情包：描述] 只是展示文字，不可当发送语法（提示词已点明）。
- * - 单独一行 [语音] / [语音:情绪] 表示把该行合成语音发出（VOICE_ENABLED 开启时）。
+ * - 模型必须调用终局工具 send_reply，正文走 text（每行一条消息），表情包编号走 stickers；
+ *   聊天记录里的 [表情包：描述] 只是展示文字（提示词已点明）。
+ * - send_reply 的 text 里单独一行 [语音] / [语音:情绪] 表示把该行合成语音发出（VOICE_ENABLED 开启时）。
  * - 回复里写的 @名字 由发送层变成真 @（runtime.ts -> napcat/message.js textToSegments）。
  *
  * 发送规划（planSends）：短回复逐段（逐行）发；行数超过 forwardParts（默认 5）或总字数超过
@@ -18,7 +18,7 @@ import type { AgentClient } from "../agent-client/types.js";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
 import { FACE_IDS } from "../napcat/faces.js";
-import { chatWithTools, type ChatMessage, type Tool, type ToolGroup } from "../llm/deepseek.js";
+import { chatWithTools, type ChatMessage, type Tool, type ToolDefinition, type ToolGroup } from "../llm/deepseek.js";
 import { supportsTags } from "../llm/tts.js";
 import type { OpenCodeAgent } from "../opencode/agent.js";
 import type { McpSearch } from "../search/mcp-search.js";
@@ -50,8 +50,8 @@ export type ReplyPart =
 /** planSends 算出的发送计划：单个片段，或一整段合并转发。 */
 export type Outgoing = { kind: "part"; part: ReplyPart } | { kind: "forward"; text: string };
 
-// 匹配模型写的 [表情包#编号]。
-const STICKER_MARKER = /\[表情包#(\d+)\]/g;
+// 旧的 [表情包#编号] 暗号：已不再解析，只用于发现模型写出旧语法时告警（原样发出）。
+const LEGACY_STICKER_MARKER = /\[表情包#\d+\]/;
 
 // 语音语气词标签（MiniMax 2.8 系列）；仅当后端支持时随提示词给出。
 const VOICE_TAG_LIST =
@@ -85,8 +85,12 @@ export function buildSystemPrompt(ctx: ReplyContext, toolNames: string[], search
   }
   lines.push(
     `你在${scene}里，现在是北京时间 ${now}。`,
-    "你的输出会原样发到聊天里：QQ 不渲染 Markdown，每一行会作为一条单独的消息发出。",
+    "你的回复通过 send_reply 工具的 text 发出；text 里每一行会作为一条单独的消息发出，QQ 不渲染 Markdown。",
   );
+  if (toolNames.length > 0) {
+    // 只有真挂了其它工具才提这条机制；没挂就不提（避免模型空谈不存在的能力）。
+    lines.push("send_reply 与其它工具出现在同一轮时会被忽略：需要调用其它工具时，先等它们返回结果，再调用 send_reply。");
+  }
   if (ctx.memories.length > 0) {
     lines.push("", "你记得的关于他们的事：", ...ctx.memories.map((memory) => `- ${memory}`), "");
   }
@@ -113,12 +117,12 @@ export function buildSystemPrompt(ctx: ReplyContext, toolNames: string[], search
     lines.push("", config.agentClient.prompt);
   }
   if (ctx.stickers.length > 0) {
-    // 编号清单与 postProcess 的 [表情包#编号] 解析一一对应。
+    // 编号清单与 send_reply 的 stickers 参数一一对应。
     // 额外点明聊天记录里的 [表情包：…] 只是展示文字：历史里 bot 自己发过的表情包
     // 也回写成那种格式，不说明的话模型会照抄记录、把描述当正文发出去。
     lines.push(
       "",
-      "你收藏的表情包，想发时单独一行写 [表情包#编号]：",
+      "你收藏的表情包如下；调用 send_reply 时可以把编号放进 stickers 参数（可选）：",
       "（聊天记录里的 [表情包：…] 只是对表情的展示文字，不是发送方式。）",
     );
     for (const sticker of ctx.stickers) lines.push(`#${sticker.id} ${sticker.description}`);
@@ -164,8 +168,8 @@ export function buildTranscript(ctx: ReplyContext): string {
 
 /**
  * 解析模型原始输出为回复片段。
- * 步骤：去掉 Markdown 装饰 → 逐行切分 → 命中语音标记的整行转成 voice 片段，
- * 其余行行内把 [表情包#编号] 拆成 sticker 片段。
+ * 步骤：去掉 Markdown 装饰 → 逐行切分 → 命中语音标记的整行转成 voice 片段，其余行成文字片段。
+ * 旧的 [表情包#编号] 暗号不再解析：只告警并原样留在正文里。
  * @returns 无有效内容（纯空白输出）时返回空数组（上层按异常处理、不发送）；最多取 config.reply.maxParts 段。
  */
 export function postProcess(raw: string, botName: string): ReplyPart[] {
@@ -183,24 +187,18 @@ export function postProcess(raw: string, botName: string): ReplyPart[] {
     if (config.voice.enabled) {
       const voice = takeVoiceMarker(line);
       if (voice) {
-        // 命中语音标记的整行都是语音：不再切出表情包标记。
-        // 该行里的表情包标记会被丢弃（不念也不发），留日志便于排查模型混写。
-        const dropped = voice.text.match(/\[表情包#\d+\]/);
-        if (dropped) logger.warn(`语音行里的表情包标记被丢弃: ${dropped[0]} :: ${voice.text.slice(0, 40)}`);
+        // 命中语音标记的整行都是语音。
         const spoken = cleanSpokenText(voice.text);
         if (spoken) parts.push({ kind: "voice", text: spoken, emotion: voice.emotion });
         else logger.warn("语音标记后没有可念的文本，跳过该行");
         continue;
       }
     }
-    let cursor = 0;
-    // 一行里可能有多个表情包标记，按游标切出中间的文字片段。
-    for (const match of line.matchAll(STICKER_MARKER)) {
-      pushText(parts, line.slice(cursor, match.index));
-      parts.push({ kind: "sticker", id: Number(match[1]) });
-      cursor = match.index + match[0].length;
+    if (LEGACY_STICKER_MARKER.test(line)) {
+      // 旧暗号不再解析，原样发出；留日志便于排查模型仍按旧提示词输出。
+      logger.warn(`正文里出现已废弃的表情包暗号（原样发出，不再解析）: ${line.slice(0, 40)}`);
     }
-    pushText(parts, line.slice(cursor));
+    pushText(parts, line);
   }
   return parts.slice(0, config.reply.maxParts);
 }
@@ -211,6 +209,69 @@ function pushText(parts: ReplyPart[], text: string): void {
   if (!trimmed) return;
   const capped = trimmed.length > config.reply.maxChars ? `${trimmed.slice(0, config.reply.maxChars)}…` : trimmed;
   parts.push({ kind: "text", text: capped });
+}
+
+/**
+ * 构造终局工具 send_reply：模型通过它一次性给出正文与要一起发送的表情包编号。
+ * @param ids 可发送的收藏表情包编号；为空时整个 stickers 属性省略（`enum: []` 是非法 schema）。
+ */
+export function sendReplyTool(ids: readonly number[]): ToolDefinition {
+  const properties: Record<string, unknown> = {
+    text: { type: "string", description: "要发到聊天里的正文；每一行会作为一条单独的消息发出。" },
+  };
+  if (ids.length > 0) {
+    properties.stickers = {
+      type: "array",
+      items: { type: "integer", enum: [...ids] },
+      description: "要一起发送的收藏表情包编号（可选，取值来自系统提示词里的表情包清单）。",
+    };
+  }
+  return {
+    type: "function",
+    function: {
+      name: "send_reply",
+      description: "把回复发到聊天里；必须调用本工具来回复。",
+      parameters: { type: "object", properties, required: ["text"] },
+    },
+  };
+}
+
+/**
+ * 把 send_reply 的参数转成回复片段：正文走 postProcess，表情包按顺序去重后追加在文字之后。
+ * 非法/未知编号只告警丢弃；表情数量超过 maxParts 只告警不截断。
+ * @param text 终局工具的 text 参数。
+ * @param stickers 终局工具的 stickers 参数（未经校验，可能缺失或非法）。
+ * @param botName 用于剥掉「名字：」前缀。
+ * @param validIds 允许发送的表情包编号。
+ */
+export function buildReplyParts(
+  text: string,
+  stickers: unknown,
+  botName: string,
+  validIds: readonly number[],
+): ReplyPart[] {
+  const parts = postProcess(text, botName);
+  if (stickers === undefined || stickers === null) return parts;
+  if (!Array.isArray(stickers)) {
+    logger.warn(`send_reply 的 stickers 不是数组，已忽略 :: ${text.slice(0, 40)}`);
+    return parts;
+  }
+  const accepted: number[] = [];
+  const seen = new Set<number>();
+  for (const value of stickers) {
+    if (typeof value !== "number" || !Number.isInteger(value) || !validIds.includes(value)) {
+      logger.warn(`send_reply 的 stickers 含无效编号，已丢弃: ${String(value).slice(0, 20)} :: ${text.slice(0, 40)}`);
+      continue;
+    }
+    if (seen.has(value)) continue;
+    seen.add(value);
+    accepted.push(value);
+  }
+  if (accepted.length > config.reply.maxParts) {
+    logger.warn(`send_reply 的表情包数量 ${accepted.length} 超过上限 ${config.reply.maxParts}（不截断）`);
+  }
+  for (const id of accepted) parts.push({ kind: "sticker", id });
+  return parts;
 }
 
 // 行尾的 emoji（含变体选择符/ZWJ 组合）或 [xx] 短标记（1-8 个非空白字符）。
@@ -397,6 +458,7 @@ export type ReplyTools = {
 /**
  * 生成回复：拼 system + 聊天记录交给 deepseek（可能带工具循环），再解析成片段。
  * 联网搜索与 opencode 各成一个工具组，各自独立计轮（上限见 config.search/opencode.maxToolRounds）。
+ * send_reply 是常驻的终局工具：命中即结束循环，正文与表情包都在它的参数里。
  * @param ctx 会话快照。
  * @param backends 本次可挂载的后端；缺省表示都不挂。
  * @returns 空数组表示模型未产出有效内容（上层按异常处理，记 warn 且不发送）。
@@ -441,5 +503,18 @@ export async function generateReply(ctx: ReplyContext, backends: ReplyTools): Pr
     { role: "system", content: buildSystemPrompt(ctx, toolNames, backends.search !== undefined) },
     { role: "user", content: buildTranscript(ctx) },
   ];
-  return postProcess(await chatWithTools(messages, groups), ctx.botName);
+  const ids = ctx.stickers.map((sticker) => sticker.id);
+  const result = await chatWithTools(messages, groups, sendReplyTool(ids));
+  if (result.terminalArgs) {
+    // 命中终局工具：正文与表情包都来自参数；text 不是字符串时回退到纯文本路径。
+    const text = result.terminalArgs.text;
+    if (typeof text === "string") return buildReplyParts(text, result.terminalArgs.stickers, ctx.botName, ids);
+    logger.warn("send_reply 的 text 不是字符串，回退到纯文本解析");
+  }
+  if (result.text.trim()) {
+    // 模型没调用 send_reply 却给了正文：照常发文字（无表情），留日志便于排查。
+    logger.warn("模型未调用 send_reply，按纯文本处理");
+    return postProcess(result.text, ctx.botName);
+  }
+  return [];
 }

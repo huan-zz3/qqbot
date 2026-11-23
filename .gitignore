@@ -2,7 +2,7 @@ node_modules/
 dist/
 data/
 logs/
-.env
+.env*
 .env.*
 !.env.example
 .DS_Store
@@ -10,6 +10,6 @@ logs/
 .omo/
 .codegraph/
 nohup.out
-PERSONA.txt
+PERSONA*
 
 .slim/deepwork/

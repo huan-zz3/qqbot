@@ -4,9 +4,9 @@
  * 关键概念：
  * - 回复只用 deepseek-flash 一个模型（DEEPSEEK_MODEL 硬编码），不做模型切换或降级；
  *   图像识别是另一个独立后端（src/llm/vision.ts），与本模块互不引用；
- * - 工具循环 chatWithTools：模型可多轮调用工具，直到给出纯文本为止；工具按「组」各自
- *   计数，每组最多提供自己上限的轮数（SEARCH_MAX_TOOL_ROUNDS / OPENCODE_MAX_TOOL_ROUNDS）；
- *   某组用满只撤该组，全部组用满才不再挂工具，迫使模型收尾作答；
+ * - 工具循环 chatWithTools：模型可多轮调用工具，直到给出纯文本或调用常驻「终局工具」为止；
+ *   工具按「组」各自计数，每组最多提供自己上限的轮数（SEARCH_MAX_TOOL_ROUNDS /
+ *   OPENCODE_MAX_TOOL_ROUNDS）；某组用满只撤该组，全部组用满仍保留终局工具，迫使模型收尾；
  * - DeepSeek 的坑：挂了工具时，前序 assistant 回合的 reasoning_content 必须原样回传，
  *   否则接口会以 400 拒绝请求（见 chatWithTools 中 assistant 消息的构造）；
  * - JSON 模式 completeJson：提示词本身必须提到 JSON；模型偶尔输出畸形 JSON，失败重试一次。
@@ -22,22 +22,42 @@ export const DEEPSEEK_MODEL = "deepseek-flash";
 
 /**
  * 工具额度用尽那一轮追加给模型的收尾指令（user 消息）。
- * 目的：让模型明确知道工具已不可用，只能纯文本作答，避免它把工具调用语法
- * （function_calls/invoke/parameter 或 <|DSML|> 标记）当作普通文本写出、进而被当消息发出去。
+ * 目的：让模型明确知道工具已不可用：无终局工具时只能纯文本作答，有终局工具时只能调用它收尾，
+ * 避免它把工具调用语法（function_calls/invoke/parameter 或 <|DSML|> 标记）当作普通文本写出、
+ * 进而被当消息发出去。
+ * 未挂终局工具时沿用原文案；挂了终局工具则改成「只保留终局工具」。
  */
-const TOOL_QUOTA_NOTICE =
-  "工具调用次数已用尽，本轮起不再提供任何工具。请不要再输出任何工具调用，包括 function_calls、" +
-  "invoke、parameter 等标签或 <|DSML|> 之类的特殊标记；直接用文字回答。";
+function quotaNotice(terminal?: ToolDefinition): string {
+  if (terminal) {
+    const name = terminal.function.name;
+    return (
+      `工具调用次数已用尽，本轮起只保留 ${name} 工具。请调用 ${name} 工具给出最终回复；` +
+      `不要再调用 ${name} 以外的工具，也不要输出 function_calls、invoke、parameter 等标签或 <|DSML|> 之类的特殊标记。`
+    );
+  }
+  return (
+    "工具调用次数已用尽，本轮起不再提供任何工具。请不要再输出任何工具调用，包括 function_calls、" +
+    "invoke、parameter 等标签或 <|DSML|> 之类的特殊标记；直接用文字回答。"
+  );
+}
 
 /**
  * 某一工具组额度用尽时追加的收尾提示（user 消息）。
  * 目的：告知模型该组工具本轮起不可用，避免它继续尝试调用已撤下的工具。
  * 这条提示紧跟在上一条工具结果之后，很容易被模型读成「刚才那次失败了」，所以必须写明
  * 刚那次调用的成功与否以上一条工具结果为准、额度用尽不等于失败。文案对 search / opencode /
- * agent-client 三组都成立，不出现只属于某一组的词。
+ * agent-client 三组都成立，不出现只属于某一组的词。挂了终局工具时提示它改用其它工具收尾。
  */
-function groupExhaustedNotice(label: string): string {
-  return `${label} 本轮已用完调用次数（刚才那次调用的结果见上一条工具结果，成功与否以它为准），本轮起不再提供该工具；请不要再输出对它的调用，可以改用其它工具或用文字回答。`;
+function groupExhaustedNotice(label: string, terminal?: ToolDefinition): string {
+  const tail = terminal
+    ? `请不要再输出对它的调用，可以改用其它工具，最终回复必须调用 ${terminal.function.name} 工具。`
+    : "请不要再输出对它的调用，可以改用其它工具或用文字回答。";
+  return `${label} 本轮已用完调用次数（刚才那次调用的结果见上一条工具结果，成功与否以它为准），本轮起不再提供该工具；${tail}`;
+}
+
+/** 终局调用与普通工具同轮出现时，回填给模型的合成 tool 结果（终局调用本轮不采用）。 */
+function ignoredTerminalNotice(name: string): string {
+  return `${name} 本轮未采用：请先等其它工具结果返回，再单独调用 ${name}。`;
 }
 
 /** 模型请求调用工具的动作（OpenAI 兼容格式）；arguments 是 JSON 字符串，需先解析。 */
@@ -149,31 +169,45 @@ async function complete(
 }
 
 /**
- * 运行工具循环，直到模型给出文本回复。工具按「组」各自独立计轮。
+ * 运行工具循环，直到模型给出文本回复或调用终局工具。工具按「组」各自独立计轮。
  *
- * 每轮先把「未用满上限」的组里的工具挂给模型；模型返回 tool_calls 时并行执行、按原顺序回填，
- * 并把本轮命中的组各计一轮，再进入下一轮。模型不再调用工具时返回文本。
+ * 每轮先把「未用满上限」的组里的工具、以及终局工具（若提供，永不耗尽）挂给模型；
+ * 模型返回 tool_calls 时并行执行普通工具、按原顺序回填，并把本轮命中的组各计一轮，
+ * 再进入下一轮。终局工具命中即结束循环，把解析后的参数交回调用方。
  *
  * 额度提示：
  * - 未全部用尽时，某组刚用满会追加一条 user 提示，告知该组工具本轮起不可用；
- * - 全部用尽时，追加一条 user 收尾指令明确要求纯文本作答。收尾轮为真正的最后一轮：
- *   若模型仍返回 tool_calls，不再执行，直接取其文本内容收尾。
+ * - 全部用尽时，追加一条 user 收尾指令：无终局工具要求纯文本作答，有终局工具要求调用它收尾。
+ *   收尾轮为真正的最后一轮：若模型仍返回普通工具调用，不再执行，直接取其文本内容收尾。
  *
- * 终止性：每个未收尾的轮次至少使一个可用组的计数 +1（命中可执行调用），总轮数受各组上限之和约束。
+ * 终局语义（顺序很重要）：
+ * - 本轮只有终局调用（没有可执行的普通调用）→ 立即采用第一个终局调用的参数并返回；
+ * - 终局调用与可执行普通调用同轮 → 忽略终局（不解析参数），执行普通工具，给每个被忽略的
+ *   终局调用回填一条合成 tool 消息，继续下一轮；
+ * - 无终局调用 → 与旧逻辑一致。
+ *
+ * 终止性：每轮若不返回，则至少有一个可执行的非终局调用，必然让某个可用组 used +1；
+ * 终局调用或无调用直接返回，故总轮数受各组上限之和约束。
  *
  * 注意：挂了工具时，DeepSeek 要求每个前序 assistant 回合的 reasoning_content 原样回传，
  * 否则会 400，因此 assistant 消息会保留该字段。
  *
  * @param initial 初始对话消息
- * @param groups 本次可用的工具组（各组独立计轮）；缺省/空表示不挂工具
- * @returns 模型最终的文本回复（trim 后，可能为空串）
+ * @param groups 本次可用的工具组（各组独立计轮）；缺省/空表示不挂工具组
+ * @param terminal 常驻终局工具定义：命中即结束循环，不参与任何组的额度计数
+ * @returns text 为最终文本（trim 后可能为空串）；terminalArgs 为被采用的终局调用参数
  */
-export async function chatWithTools(initial: ChatMessage[], groups: ToolGroup[] = []): Promise<string> {
+export async function chatWithTools(
+  initial: ChatMessage[],
+  groups: ToolGroup[] = [],
+  terminal?: ToolDefinition,
+): Promise<{ text: string; terminalArgs?: Record<string, unknown> }> {
+  const terminalName = terminal?.function.name;
   // 复制一份，避免在循环中改动调用方传入的数组。
   const messages = [...initial];
-  // 所有组内工具按函数名索引，供 runTool 派发。
+  // 所有组内工具按函数名索引，供 runTool 派发（终局工具无 handler，不在此表）。
   const byName = new Map(groups.flatMap((group) => group.tools).map((tool) => [tool.definition.function.name, tool]));
-  // 是否「曾经挂过工具」（有工具且上限为正）：决定全部用尽时是否注入纯文本收尾指令。
+  // 是否「曾经挂过工具」（有工具且上限为正）：决定全部用尽时是否注入收尾指令。
   const hadTools = groups.some((group) => group.tools.length > 0 && group.maxRounds > 0);
   // 逐组运行时状态：已用轮数 + 是否已发过该组耗尽的提示。
   const state = groups.map((group) => ({ group, used: 0, noticed: false }));
@@ -184,16 +218,18 @@ export async function chatWithTools(initial: ChatMessage[], groups: ToolGroup[] 
   for (;;) {
     // 可提供组：未用满上限且确实有工具。
     const available = state.filter((s) => s.used < s.group.maxRounds && s.group.tools.length > 0);
-    // 全部组都用满（或本来就没挂工具）。
+    // 全部组都用满（或本来就没挂工具组）。
     const allExhausted = available.length === 0;
 
     if (allExhausted) {
       // 曾经挂过工具才注入收尾指令；本来就没工具的普通调用无需干预。
       if (!finalNoticeSent && hadTools) {
         finalNoticeSent = true;
-        messages.push({ role: "user", content: TOOL_QUOTA_NOTICE });
+        messages.push({ role: "user", content: quotaNotice(terminal) });
         logger.info(
-          `[deepseek] 全部工具组额度用尽（${describeState(state)}），要求模型纯文本作答`,
+          `[deepseek] 全部工具组额度用尽（${describeState(state)}），${
+            terminal ? `要求模型调用 ${terminal.function.name} 收尾` : "要求模型纯文本作答"
+          }`,
         );
       }
     } else {
@@ -201,13 +237,17 @@ export async function chatWithTools(initial: ChatMessage[], groups: ToolGroup[] 
       for (const s of state) {
         if (s.used >= s.group.maxRounds && s.group.tools.length > 0 && s.group.maxRounds > 0 && !s.noticed) {
           s.noticed = true;
-          messages.push({ role: "user", content: groupExhaustedNotice(s.group.label) });
+          messages.push({ role: "user", content: groupExhaustedNotice(s.group.label, terminal) });
           logger.info(`[deepseek] ${s.group.name} 工具组额度用尽（${s.used}/${s.group.maxRounds}），不再提供该组工具`);
         }
       }
     }
 
-    const offerTools = available.flatMap((s) => s.group.tools.map((tool) => tool.definition));
+    // 终局工具始终挂载（含所有组都耗尽的分支）：它是唯一还挂着的工具。
+    const offerTools = [
+      ...available.flatMap((s) => s.group.tools.map((tool) => tool.definition)),
+      ...(terminal ? [terminal] : []),
+    ];
     const result = await complete(messages, offerTools, { temperature: config.deepseek.temperature });
     const message = result.choices?.[0]?.message;
     // choices / message 缺失说明响应异常。
@@ -217,27 +257,76 @@ export async function chatWithTools(initial: ChatMessage[], groups: ToolGroup[] 
       `[deepseek] available=[${describeState(available)}] finish=${result.choices?.[0]?.finish_reason} usage=${JSON.stringify(result.usage)}`,
     );
 
+    const text = message.content?.trim() ?? "";
     const calls = message.tool_calls ?? [];
     // 没有工具调用即本轮结束，返回文本。
-    if (calls.length === 0) return message.content?.trim() ?? "";
+    if (calls.length === 0) return { text };
+
+    // 拆分终局调用与其余调用；未提供终局工具时全部归入 others。
+    const terminalCalls = terminalName ? calls.filter((call) => call.function.name === terminalName) : [];
+    const others = terminalName ? calls.filter((call) => call.function.name !== terminalName) : calls;
+
+    // 可执行调用 = others 中命中可提供组的调用；其余（已用尽组、未注册工具）本轮不真正执行。
+    const availableNames = new Set(
+      available.flatMap((s) => s.group.tools.map((tool) => tool.definition.function.name)),
+    );
+    const executable = others.filter((call) => availableNames.has(call.function.name));
+
+    // 终局调用与普通工具同轮：忽略终局（不解析参数），稍后回填合成 tool 消息。
+    if (terminalCalls.length > 0 && executable.length > 0) {
+      logger.warn(
+        `[deepseek] 本轮同时出现 ${terminalCalls.length} 个终局调用与 ${executable.length} 个普通调用，忽略终局调用，先执行普通工具`,
+      );
+      const assistant: ChatMessage = { role: "assistant", content: message.content ?? "" };
+      // reasoning_content 必须原样保留：挂了工具时 DeepSeek 会校验前序回合的该字段。
+      if (message.reasoning_content) assistant.reasoning_content = message.reasoning_content;
+      assistant.tool_calls = calls;
+      messages.push(assistant);
+      const results = await Promise.all(
+        calls.map((call) => {
+          if (call.function.name === terminalName) return Promise.resolve(ignoredTerminalNotice(terminalName!));
+          if (availableNames.has(call.function.name)) return runTool(byName, call);
+          logger.warn(`[deepseek] 忽略对不可用工具 ${call.function.name} 的调用（已用尽或未提供）`);
+          return Promise.resolve(`${call.function.name} 本轮不可用（该工具的额度已用尽或未提供）`);
+        }),
+      );
+      // Promise.all 保序，results 与 calls 一一对应；按原顺序回填 tool 消息。
+      calls.forEach((call, index) => messages.push({ role: "tool", tool_call_id: call.id, content: results[index]! }));
+
+      // 本轮命中的可提供组各计一轮（终局调用不计）。
+      const usedNames = new Set(executable.map((call) => call.function.name));
+      for (const s of available) {
+        if (s.group.tools.some((tool) => usedNames.has(tool.definition.function.name))) s.used += 1;
+      }
+      continue;
+    }
+
+    // 只有终局调用（没有可执行普通调用）：在一切收尾 return 之前采用第一个，立即返回。
+    if (terminalCalls.length > 0 && executable.length === 0) {
+      const [adopted, ...ignored] = terminalCalls;
+      if (ignored.length > 0) {
+        logger.warn(`[deepseek] 同一轮返回 ${terminalCalls.length} 个终局调用，仅采用第一个，忽略其余 ${ignored.length} 个`);
+      }
+      // 终局工具没有 handler、不经过 runTool，故在此记一条参数摘要（正文很长，不打印全文）。
+      const args = parseTerminalArgs(adopted!);
+      logger.info(`[tool] ${adopted!.function.name} ${args ? terminalSummary(args) : "参数解析失败"}`);
+      return { text, terminalArgs: args };
+    }
+
+    // 以下为无终局调用的原有逻辑。
 
     // 全部组已用尽：忽略模型返回的工具调用（额度已尽），直接取其文本内容收尾。
     if (allExhausted) {
       logger.warn(`[deepseek] 全部工具组额度已用尽，忽略模型返回的 ${calls.length} 个工具调用`);
-      return message.content?.trim() ?? "";
+      return { text };
     }
 
-    // 可执行调用 = 命中可提供组的调用；其余（已用尽组、未注册工具）本轮不真正执行。
-    const availableNames = new Set(
-      available.flatMap((s) => s.group.tools.map((tool) => tool.definition.function.name)),
-    );
-    const executable = calls.filter((call) => availableNames.has(call.function.name));
     // 本轮没有任何可执行调用：无法推进任何组的计数，直接收尾以保证循环终止。
     if (executable.length === 0) {
       logger.warn(
         `[deepseek] 本轮工具调用均不属于可用工具组，直接收尾：${calls.map((call) => call.function.name).join(", ")}`,
       );
-      return message.content?.trim() ?? "";
+      return { text };
     }
 
     const assistant: ChatMessage = { role: "assistant", content: message.content ?? "" };
@@ -261,6 +350,18 @@ export async function chatWithTools(initial: ChatMessage[], groups: ToolGroup[] 
     for (const s of available) {
       if (s.group.tools.some((tool) => usedNames.has(tool.definition.function.name))) s.used += 1;
     }
+  }
+}
+
+/**
+ * 解析终局调用的参数：JSON.parse 失败只记 warn 并返回 undefined（不抛错、不中断调用方）。
+ */
+function parseTerminalArgs(call: ToolCall): Record<string, unknown> | undefined {
+  try {
+    return JSON.parse(call.function.arguments || "{}") as Record<string, unknown>;
+  } catch (error) {
+    logger.warn(`[deepseek] 终局调用 ${call.function.name} 的参数不是合法 JSON，忽略：${(error as Error).message}`);
+    return undefined;
   }
 }
 
@@ -298,6 +399,8 @@ export async function completeJson(system: string, user: string, maxTokens = 200
 /**
  * 执行一次工具调用：按名派发、解析 JSON 参数，并把一切异常转成字符串结果返回给模型。
  * 未知工具、参数非法、处理器抛错都不会中断工具循环——模型会看到错误文本并自行纠正。
+ *
+ * 只处理普通（有 handler 的）工具；终局工具不在 byName 里，其参数在采纳处单独记摘要。
  */
 async function runTool(byName: Map<string, Tool>, call: ToolCall): Promise<string> {
   const tool = byName.get(call.function.name);
@@ -318,4 +421,11 @@ async function runTool(byName: Map<string, Tool>, call: ToolCall): Promise<strin
     logger.warn(`[tool] ${call.function.name} 失败:`, (error as Error).message);
     return `工具调用失败: ${(error as Error).message}`;
   }
+}
+
+/** 终局工具参数的日志摘要：正文长度 + 表情 id 列表，避免把整条回复打进日志。 */
+function terminalSummary(args: Record<string, unknown> | undefined): string {
+  const text = typeof args?.text === "string" ? args.text : "";
+  const stickers = Array.isArray(args?.stickers) ? args.stickers : [];
+  return `text=${text.length}字 stickers=[${stickers.join(", ")}]`;
 }

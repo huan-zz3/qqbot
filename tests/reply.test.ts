@@ -3,11 +3,13 @@
  *
  * 覆盖：
  * - postProcess：空白输出、Markdown/名字前缀清理、按行成条、长度与条数上限、
- *   [表情包#编号] 标记解析；
+ *   旧 [表情包#编号] 暗号原样保留为正文；
+ * - buildReplyParts / sendReplyTool：终局工具参数转片段（去重、过滤未知编号、空正文只有表情）；
  * - buildSystemPrompt / buildTranscript：提示词只列事实（表情包、记忆、搜索能力），
  *   聊天记录格式（时间、★ 待回应、bot 自称「你」）；
  * - planSends：短回复逐条发、长回复首条单发其余合并转发、表情包保留为普通消息；
- * - dropRepeatedEndings：近期用过两次的结尾 emoji/表情会被去掉。
+ * - dropRepeatedEndings：近期用过两次的结尾 emoji/表情会被去掉；
+ * - generateReply：纯文本兜底、终局参数缺 text 回退、正文与参数皆空（fetch 桩）。
  *
  * 注意：config.ts 在 import 时读取 process.env，上限配置必须在动态 import 前设置。
  */
@@ -23,9 +25,16 @@ process.env.REPLY_FORWARD_CHARS = "30";
 process.env.AGENT_CLIENT_PROMPT = "远程排查客户端说明（测试用）。";
 
 // 动态 import：让上面的 env 先于 config.ts 读取（静态 import 会被提升到赋值之前）。
-const { postProcess, buildTranscript, buildSystemPrompt, planSends, dropRepeatedEndings } = await import(
-  "../src/chat/reply.js"
-);
+const {
+  postProcess,
+  buildTranscript,
+  buildSystemPrompt,
+  planSends,
+  dropRepeatedEndings,
+  buildReplyParts,
+  sendReplyTool,
+  generateReply,
+} = await import("../src/chat/reply.js");
 const { config } = await import("../src/config.js");
 
 // 简写构造文本回复段（ReplyPart 的 text 形态）。
@@ -50,17 +59,40 @@ test("each line is a message; caps only guard against runaway output", () => {
   assert.deepEqual(postProcess("一".repeat(25), "小猫"), [text(`${"一".repeat(20)}…`)]);
 });
 
-// [表情包#编号] 解析成 sticker 段：紧跟文字之后、顺序保持；单独一行的标记也不丢。
-test("sticker markers become sticker parts in order", () => {
-  assert.deepEqual(postProcess("笑死[表情包#3]\n[表情包#12]", "小猫"), [
-    text("笑死"),
-    { kind: "sticker", id: 3 },
-    { kind: "sticker", id: 12 },
-  ]);
+// 旧的 [表情包#编号] 暗号已不再解析：原样保留为正文，不产生 sticker 段（只记 warn）。
+test("legacy sticker marker stays in the text and yields no sticker part", () => {
+  assert.deepEqual(postProcess("笑死[表情包#3]\n[表情包#12]", "小猫"), [text("笑死[表情包#3]"), text("[表情包#12]")]);
 });
 
-// 系统提示词只交代事实：列出收藏表情（#3 猫猫叹气）、搜索能力、相关记忆；
-// 边界：没有表情/记忆且不挂搜索时，提示词不得再出现这几类内容（不给示例句）。
+// 终局工具参数转片段：正文 + 表情包（按顺序去重、过滤未知编号、空正文只有表情、两者皆空为 []）。
+test("buildReplyParts dedupes known stickers and filters unknown ids", () => {
+  assert.deepEqual(buildReplyParts("在的", [3, 3, 7], "小猫", [3, 7]), [
+    text("在的"),
+    { kind: "sticker", id: 3 },
+    { kind: "sticker", id: 7 },
+  ]);
+  // 未知 / 非整数编号被丢弃，其余保留。
+  assert.deepEqual(buildReplyParts("在的", [99, 3, "4", 3.5], "小猫", [3, 7]), [text("在的"), { kind: "sticker", id: 3 }]);
+  // 空正文只有表情：只返回表情片段。
+  assert.deepEqual(buildReplyParts("  ", [3], "小猫", [3]), [{ kind: "sticker", id: 3 }]);
+  // 两者都空：空数组。
+  assert.deepEqual(buildReplyParts("", [], "小猫", [3]), []);
+  // 非数组的 stickers 被忽略。
+  assert.deepEqual(buildReplyParts("在的", "3", "小猫", [3]), [text("在的")]);
+});
+
+// ids 为空时省略整个 stickers 属性（enum: [] 是非法 schema）。
+test("sendReplyTool omits stickers when there are no ids", () => {
+  const definition = sendReplyTool([]);
+  assert.equal(definition.type, "function");
+  assert.equal(definition.function.name, "send_reply");
+  const parameters = definition.function.parameters as { properties: Record<string, unknown>; required: string[] };
+  assert.deepEqual(Object.keys(parameters.properties), ["text"]);
+  assert.deepEqual(parameters.required, ["text"]);
+});
+
+// 系统提示词只交代事实：列出收藏表情（#3 猫猫叹气）、说明 send_reply 用法、搜索能力、相关记忆；
+// 不再教旧的 [表情包#编号] 写法；边界：没有表情/记忆时不出现表情清单与记忆段（不给示例句）。
 test("system prompt lists stickers without prescribing style", () => {
   const ctx = {
     scope: "group" as const,
@@ -76,14 +108,43 @@ test("system prompt lists stickers without prescribing style", () => {
   };
   const prompt = buildSystemPrompt(ctx, [], true);
   assert.match(prompt, /你是「小猫」，是群里的一员。/);
+  // 回复经终局工具发出，正文按行成条。
+  assert.match(prompt, /send_reply/);
   assert.match(prompt, /#3 猫猫叹气/);
+  // 旧暗号写法不再出现在提示词里。
+  assert.doesNotMatch(prompt, /\[表情包#编号\]/);
   // 明确点出记录里的 [表情包：…] 是展示文字，避免模型照抄成正文。
   assert.match(prompt, /只是对表情的展示文字/);
   assert.match(prompt, /联网搜索/);
   assert.match(prompt, /- 李四：私聊里告诉你的：在北京工作/);
-  assert.doesNotMatch(buildSystemPrompt({ ...ctx, stickers: [], memories: [] }, []), /表情包#|联网搜索|opencode|记得/);
+  const empty = buildSystemPrompt({ ...ctx, stickers: [], memories: [] }, []);
+  // 不挂任何工具、无表情、无记忆时：不出现工具协作机制、不宣传不存在的能力、不出现表情清单与记忆段。
+  assert.doesNotMatch(empty, /send_reply 与其它工具|联网搜索|opencode|表情包#|记得/);
   // 代码不再定死「怎么回/说多少/语气由你判断」这类行为授权。
   assert.doesNotMatch(prompt, /都由你自己判断/);
+});
+
+// 工具协作机制只在真挂了其它工具时才提，且是陈述机制而非行为规则；不点名具体工具（send_client 也可能单独挂）。
+test("system prompt states the terminal-tool mechanism only when other tools are mounted", () => {
+  const ctx = {
+    scope: "group" as const,
+    sessionLabel: "测试群",
+    botName: "小猫",
+    personaIdentity: "",
+    personaRules: "",
+    records: [],
+    pending: new Set<never>(),
+    stickers: [],
+    memories: [],
+    now: Date.now(),
+  };
+  const prompt = buildSystemPrompt(ctx, ["search_tool"]);
+  assert.match(prompt, /send_reply 与其它工具出现在同一轮时会被忽略/);
+  assert.match(prompt, /同一轮时会被忽略/);
+  // 不点名任何具体工具。
+  assert.doesNotMatch(prompt, /联网搜索|opencode/);
+  // 没挂工具时整行消失。
+  assert.doesNotMatch(buildSystemPrompt(ctx, []), /同一轮时会被忽略/);
 });
 
 // 客户端分发说明只在挂了 send_client 时才出现；文案来自 config.agentClient.prompt（env 可覆盖）。
@@ -231,4 +292,65 @@ test("an ending emoji or face used twice recently is dropped", () => {
   assert.deepEqual(dropRepeatedEndings([t("一😂"), t("二😂"), t("三😂")], []), [t("一😂"), t("二😂"), t("三")]);
   assert.deepEqual(dropRepeatedEndings([t("😌")], ["a😌", "b😌"]), [t("😌")]);
   assert.deepEqual(dropRepeatedEndings([t("看[图片]")], ["x[图片]", "y[图片]"]), [t("看[图片]")]);
+});
+
+// generateReply 的纯文本出口：用局部 fetch 桩直接驱动 deepseek（用例结束前还原 globalThis.fetch）。
+// 回复上下文与其它用例同形状；stickers 给 #3，便于断言「无合法正文时不出表情」。
+const replyCtx = {
+  scope: "group" as const,
+  sessionLabel: "测试群",
+  botName: "小猫",
+  personaIdentity: "",
+  personaRules: "",
+  records: [],
+  pending: new Set<never>(),
+  stickers: [{ id: 3, description: "猫猫叹气" }],
+  memories: [],
+  now: Date.now(),
+};
+
+/** 把 globalThis.fetch 换成固定返回，跑完用例后还原（不影响其它用例）。 */
+async function withFetchReply(payload: unknown, run: () => Promise<void>): Promise<void> {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => ({ ok: true, json: async () => payload }) as unknown as Response) as typeof fetch;
+  try {
+    await run();
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+// 模型没调 send_reply 但有正文：按纯文本解析（无表情）。
+test("generateReply falls back to plain text when send_reply is not called", async () => {
+  await withFetchReply({ choices: [{ message: { content: "在的" } }] }, async () => {
+    assert.deepEqual(await generateReply(replyCtx, {}), [{ kind: "text", text: "在的" }]);
+  });
+});
+
+// 命中 send_reply 但 text 不是字符串：回退到纯文本，不带表情（sticker 无合法正文）。
+test("generateReply falls back to content when terminal args lack text", async () => {
+  await withFetchReply(
+    {
+      choices: [
+        {
+          message: {
+            content: "嗯",
+            tool_calls: [
+              { id: "call1", type: "function", function: { name: "send_reply", arguments: JSON.stringify({ stickers: [3] }) } },
+            ],
+          },
+        },
+      ],
+    },
+    async () => {
+      assert.deepEqual(await generateReply(replyCtx, {}), [{ kind: "text", text: "嗯" }]);
+    },
+  );
+});
+
+// 正文与终局参数都空：返回空数组（上层按异常处理、不发送）。
+test("generateReply returns nothing when the model outputs nothing", async () => {
+  await withFetchReply({ choices: [{ message: { content: "" } }] }, async () => {
+    assert.deepEqual(await generateReply(replyCtx, {}), []);
+  });
 });

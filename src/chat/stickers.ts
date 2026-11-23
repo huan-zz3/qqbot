@@ -5,8 +5,8 @@
  * 下载（上限 3MB）→ 识图模型写一句描述（独立后端，见 src/llm/vision.ts）→ 图片存 data/stickers/
  * （文件名取去重键的 sha1 前 16 位）→ 记入 index.json（seen/used/lastSeen 计数）。
  * 聊天记录里显示为 `[表情包：描述]`；list() 把被群友发得最多的若干张打乱后随系统
- * 提示词给模型（不按 bot 自己用的次数排，防止自我强化），模型回复 `[表情包#编号]`
- * 时 byId() 查找、toSegment() 发送。
+ * 提示词给模型（不按 bot 自己用的次数排，防止自我强化），模型通过 `send_reply` 的
+ * `stickers` 参数引用编号时 byId() 查找、toSegment() 发送。
  * 淘汰：数量超过 maxStickers 时按 seen + used*2 升序删除（用得少的先删）。
  * 两级存储：淘汰不丢描述——条目转入 archive（archive.json，只留描述与计数、无文件）；
  * 再次出现时直接复用归档描述、绝不再识图，并在「活跃未满或归档分数不低于活跃最低分」
@@ -27,7 +27,7 @@ import { cleanDescription, dataUrl, downloadImage, type Describe } from "./media
 
 /** 一张已收藏的表情包。 */
 export type Sticker = {
-  /** 递增编号，模型以 `[表情包#编号]` 引用。 */
+  /** 递增编号，模型以 send_reply 的 stickers 参数引用。 */
   id: number;
   /** 去重键：mface:xxx（商城表情）或 image:源标识（图片）。 */
   key: string;
@@ -192,7 +192,7 @@ export class StickerStore {
     return top;
   }
 
-  /** 按编号查找表情（模型输出 `[表情包#编号]` 时用）。 */
+  /** 按编号查找表情（发送模型在 send_reply 的 stickers 里给出的编号时用）。 */
   byId(id: number): Sticker | undefined {
     for (const sticker of this.stickers.values()) if (sticker.id === id) return sticker;
     return undefined;

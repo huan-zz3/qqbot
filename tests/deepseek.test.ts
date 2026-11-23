@@ -7,6 +7,8 @@
  *   必须原样回传（DeepSeek 挂工具时的硬性要求，否则接口 400）；
  * - 工具按组各自独立计轮：某组用满只撤该组并注入「该组不可用」提示，各组都用满才注入
  *   「纯文本作答」收尾指令；收尾轮若模型仍返回 tool_calls，不再执行，直接取其文本内容收尾；
+ * - 终局工具语义：命中即结束循环（只采纳第一个终局调用），常驻挂载、不占任何组的额度，
+ *   与可执行普通工具同轮出现时忽略终局（回填合成的「本轮未采用」tool 消息）先执行普通工具；
  * - 工具参数不是合法 JSON 时，把错误文本作为工具结果交回模型而非抛错；
  * - completeJson：解析失败重试一次，两次都失败才抛错；JSON 调用不提交 temperature。
  *
@@ -23,6 +25,23 @@ const { chatWithTools, completeJson, DEEPSEEK_MODEL } = await import("../src/llm
 
 // 请求体形状：仅声明本测试断言用到的字段（tests 不做类型检查）。
 type Body = { model: string; messages: any[]; tools?: unknown[]; thinking: { type: string }; temperature?: number };
+
+// 取请求体里挂载的工具名列表；未挂工具时为空数组。
+const toolNames = (body: Body): string[] => ((body.tools ?? []) as any[]).map((tool) => tool.function.name);
+
+// 终局工具定义（调用方会传 send_reply；这里同形状，便于断言常驻挂载与参数回传）。
+const terminalTool = (name = "send_reply") => ({
+  type: "function" as const,
+  function: {
+    name,
+    description: "给出最终回复",
+    parameters: {
+      type: "object",
+      properties: { text: { type: "string" }, stickers: { type: "array", items: { type: "integer" } } },
+      required: ["text"],
+    },
+  },
+});
 
 // 用一串预设响应 mock fetch，并按顺序捕获每次请求的 JSON body 供断言。
 function mockFetch(responses: unknown[]): Body[] {
@@ -83,7 +102,7 @@ test("runs tools and passes reasoning_content back", async () => {
   ]);
   // 记录工具 handler 实际收到的查询词。
   const log: string[] = [];
-  const text = await chatWithTools([{ role: "user", content: "问题" }], [groupOf([searchTool(log)], 2)]);
+  const { text } = await chatWithTools([{ role: "user", content: "问题" }], [groupOf([searchTool(log)], 2)]);
 
   // 最终返回第二轮的文本。
   assert.equal(text, "答案是42");
@@ -119,14 +138,14 @@ test("stops offering tools after the round limit", async () => {
   };
   // 预设 3 轮响应：工具调用、工具调用、最终文本。
   const bodies = mockFetch([call, call, { choices: [{ message: { content: "好" } }] }]);
-  const text = await chatWithTools([{ role: "user", content: "q" }], [groupOf([searchTool([])], 2)]);
+  const { text } = await chatWithTools([{ role: "user", content: "q" }], [groupOf([searchTool([])], 2)]);
   assert.equal(text, "好");
   // 一共发了 3 次请求。
   assert.equal(bodies.length, 3);
   // 前两轮请求体里带 tools。
   assert.ok(bodies[0]!.tools && bodies[1]!.tools);
-  // 超过上限后不再提供工具，迫使模型收尾。
-  assert.equal(bodies[2]!.tools, undefined);
+  // 超过上限后不再提供任何工具组（未传终局工具，故不挂任何工具）。
+  assert.deepEqual(toolNames(bodies[2]!), []);
   // 收尾轮额外注入一条 user 收尾指令（明确要求纯文本作答）。
   assert.equal(bodies[2]!.messages.at(-1).role, "user");
   assert.match(bodies[2]!.messages.at(-1).content, /工具调用次数已用尽/);
@@ -145,7 +164,7 @@ test("ignores tool calls returned after the round limit", async () => {
   };
   const bodies = mockFetch([call, call, call]);
   const log: string[] = [];
-  const text = await chatWithTools([{ role: "user", content: "q" }], [groupOf([searchTool(log)], 2)]);
+  const { text } = await chatWithTools([{ role: "user", content: "q" }], [groupOf([searchTool(log)], 2)]);
   // 收尾轮的文本内容被采用。
   assert.equal(text, "还想调");
   // 总共 3 次请求；前两轮执行了工具，收尾轮的调用被忽略。
@@ -164,7 +183,8 @@ test("bad tool arguments are reported to the model instead of throwing", async (
     { choices: [{ message: { content: "ok" } }] },
   ]);
   // 参数非法不中断循环，最终仍拿到文本回复。
-  assert.equal(await chatWithTools([{ role: "user", content: "q" }], [groupOf([searchTool([])], 2)]), "ok");
+  const { text } = await chatWithTools([{ role: "user", content: "q" }], [groupOf([searchTool([])], 2)]);
+  assert.equal(text, "ok");
   // 回填给模型的最后一条消息是错误提示。
   assert.equal(bodies[1]!.messages.at(-1).content, "工具参数不是合法 JSON");
 });
@@ -194,21 +214,21 @@ test("counts tool rounds per group independently", async () => {
     { choices: [{ message: { content: "好" } }] },
   ];
   const bodies = mockFetch(calls);
-  const text = await chatWithTools([{ role: "user", content: "q" }], [
+  const { text } = await chatWithTools([{ role: "user", content: "q" }], [
     groupOf([namedTool("search", [])], 1),
     groupOf([namedTool("opencode", [])], 1, "opencode"),
   ]);
   assert.equal(text, "好");
   assert.equal(bodies.length, 3);
   // 第 1 轮两组都挂。
-  const first = (bodies[0]!.tools as any[]).map((t) => t.function.name);
+  const first = toolNames(bodies[0]!);
   assert.deepEqual(first.sort(), ["opencode", "search"]);
   // 第 2 轮搜索已撤，只剩 opencode，并注入该组不可用提示。
-  const second = (bodies[1]!.tools as any[]).map((t) => t.function.name);
+  const second = toolNames(bodies[1]!);
   assert.deepEqual(second, ["opencode"]);
   assert.match(bodies[1]!.messages.at(-1).content, /联网搜索 本轮已用完调用次数/);
-  // 第 3 轮两组都用满：不再挂工具，注入纯文本收尾指令。
-  assert.equal(bodies[2]!.tools, undefined);
+  // 第 3 轮两组都用满：不再挂任何工具组（未传终局工具），注入纯文本收尾指令。
+  assert.deepEqual(toolNames(bodies[2]!), []);
   assert.match(bodies[2]!.messages.at(-1).content, /工具调用次数已用尽/);
 });
 
@@ -232,15 +252,15 @@ test("a round calling both groups advances both counters", async () => {
   };
   const bodies = mockFetch([both, { choices: [{ message: { content: "好" } }] }]);
   const log: string[] = [];
-  const text = await chatWithTools([{ role: "user", content: "q" }], [
+  const { text } = await chatWithTools([{ role: "user", content: "q" }], [
     groupOf([namedTool("search", log)], 1),
     groupOf([namedTool("opencode", log)], 1, "opencode"),
   ]);
   assert.equal(text, "好");
   // 两组各执行一次。
   assert.deepEqual(log.sort(), ["opencode", "search"]);
-  // 第 2 轮两组都已用满：不再挂工具。
-  assert.equal(bodies[1]!.tools, undefined);
+  // 第 2 轮两组都已用满：不再挂任何工具组（未传终局工具）。
+  assert.deepEqual(toolNames(bodies[1]!), []);
 });
 
 /**
@@ -257,7 +277,7 @@ test("does not execute calls to an exhausted group and finalizes", async () => {
   };
   const bodies = mockFetch([callSearch, callSearchAgain]);
   const log: string[] = [];
-  const text = await chatWithTools([{ role: "user", content: "q" }], [
+  const { text } = await chatWithTools([{ role: "user", content: "q" }], [
     groupOf([namedTool("search", log)], 1),
     groupOf([namedTool("opencode", log)], 1, "opencode"),
   ]);
@@ -266,6 +286,162 @@ test("does not execute calls to an exhausted group and finalizes", async () => {
   assert.equal(bodies.length, 2);
   // handler 只在第 1 轮被调用一次。
   assert.deepEqual(log, ["search"]);
+});
+
+/**
+ * 终局工具：只调用它、没有普通工具时，只发一次请求就结束，
+ * 参数解析成 terminalArgs 返回，text 为空串；终局工具与普通工具同时挂载。
+ */
+test("adopts a terminal call immediately and returns its parsed arguments", async () => {
+  const bodies = mockFetch([
+    {
+      choices: [
+        {
+          message: {
+            content: "",
+            tool_calls: [
+              { id: "t", type: "function", function: { name: "send_reply", arguments: '{"text":"好","stickers":[1,2]}' } },
+            ],
+          },
+        },
+      ],
+    },
+  ]);
+  const result = await chatWithTools(
+    [{ role: "user", content: "q" }],
+    [groupOf([namedTool("search", [])], 2)],
+    terminalTool(),
+  );
+  // 命中终局即返回，不再发下一次请求。
+  assert.equal(bodies.length, 1);
+  assert.deepEqual(result.terminalArgs, { text: "好", stickers: [1, 2] });
+  assert.equal(result.text, "");
+  // 终局工具与普通工具同时挂载。
+  assert.deepEqual(toolNames(bodies[0]!).sort(), ["search", "send_reply"]);
+});
+
+/**
+ * 终局调用与普通工具同轮：忽略终局（不解析参数）、真正执行普通工具，
+ * 给被忽略的终局调用回填合成 tool 消息，下一轮再采用终局。
+ */
+test("ignores a terminal call that shares a round with executable tools", async () => {
+  const log: string[] = [];
+  const bodies = mockFetch([
+    {
+      choices: [
+        {
+          message: {
+            content: "",
+            reasoning_content: "先查再回",
+            tool_calls: [
+              { id: "s1", type: "function", function: { name: "search", arguments: '{"query":"x"}' } },
+              { id: "t1", type: "function", function: { name: "send_reply", arguments: '{"text":"太早"}' } },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      choices: [
+        {
+          message: {
+            content: "",
+            tool_calls: [{ id: "t2", type: "function", function: { name: "send_reply", arguments: '{"text":"最终"}' } }],
+          },
+        },
+      ],
+    },
+  ]);
+  const result = await chatWithTools(
+    [{ role: "user", content: "q" }],
+    [groupOf([searchTool(log)], 2)],
+    terminalTool(),
+  );
+  // 普通工具被真正执行。
+  assert.deepEqual(log, ["x"]);
+  assert.equal(bodies.length, 2);
+  // 第二次请求里：搜索有正常结果，被忽略的终局调用有固定的合成 tool 消息。
+  const second = bodies[1]!.messages;
+  // assistant 回合的 reasoning_content 原样回传（挂工具时 DeepSeek 的硬性要求，否则 400）。
+  const assistant = second.find((m) => m.role === "assistant");
+  assert.equal(assistant.reasoning_content, "先查再回");
+  assert.equal(second.find((m) => m.role === "tool" && m.tool_call_id === "s1").content, "结果: 42");
+  assert.equal(
+    second.find((m) => m.role === "tool" && m.tool_call_id === "t1").content,
+    "send_reply 本轮未采用：请先等其它工具结果返回，再单独调用 send_reply。",
+  );
+  // 第二轮采用终局。
+  assert.deepEqual(result.terminalArgs, { text: "最终" });
+});
+
+/**
+ * 全部组额度用尽后，终局工具仍挂在请求体里，收尾提示也点名终局工具。
+ */
+test("keeps the terminal tool offered after all groups are exhausted", async () => {
+  const callSearch = {
+    choices: [
+      { message: { content: "", tool_calls: [{ id: "s", type: "function", function: { name: "search", arguments: "{}" } }] } },
+    ],
+  };
+  const bodies = mockFetch([
+    callSearch,
+    {
+      choices: [
+        {
+          message: {
+            content: "",
+            tool_calls: [{ id: "t", type: "function", function: { name: "send_reply", arguments: '{"text":"答"}' } }],
+          },
+        },
+      ],
+    },
+  ]);
+  const result = await chatWithTools([{ role: "user", content: "q" }], [groupOf([searchTool([])], 1)], terminalTool());
+  // 用尽后唯一挂着的工具就是终局工具。
+  assert.deepEqual(toolNames(bodies[1]!), ["send_reply"]);
+  // 收尾提示提到 send_reply。
+  assert.match(bodies[1]!.messages.at(-1).content, /send_reply/);
+  assert.deepEqual(result.terminalArgs, { text: "答" });
+});
+
+/**
+ * 终局调用的 arguments 不是合法 JSON：terminalArgs 为 undefined，不抛错。
+ */
+test("terminal arguments that are not valid JSON yield undefined without throwing", async () => {
+  mockFetch([
+    {
+      choices: [
+        {
+          message: {
+            content: "",
+            tool_calls: [{ id: "t", type: "function", function: { name: "send_reply", arguments: "{oops" } }],
+          },
+        },
+      ],
+    },
+  ]);
+  const result = await chatWithTools([{ role: "user", content: "q" }], [], terminalTool());
+  assert.equal(result.terminalArgs, undefined);
+  assert.equal(result.text, "");
+});
+
+/**
+ * 不传终局工具时，额度用尽的收尾文案保持旧文案（回归保护）。
+ */
+test("keeps the plain-text quota notice when no terminal tool is provided", async () => {
+  const call = {
+    choices: [
+      { message: { content: "", tool_calls: [{ id: "c", type: "function", function: { name: "search", arguments: "{}" } }] } },
+    ],
+  };
+  const bodies = mockFetch([call, { choices: [{ message: { content: "好" } }] }]);
+  const { text } = await chatWithTools([{ role: "user", content: "q" }], [groupOf([searchTool([])], 1)]);
+  assert.equal(text, "好");
+  const notice = bodies[1]!.messages.at(-1).content;
+  assert.match(notice, /不再提供任何工具/);
+  assert.match(notice, /直接用文字回答/);
+  assert.doesNotMatch(notice, /send_reply/);
+  assert.deepEqual(toolNames(bodies[1]!), []);
 });
 
 /**

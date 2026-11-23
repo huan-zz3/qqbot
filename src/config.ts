@@ -146,7 +146,7 @@ export function buildConfig() {
 
   // VOICE_PROMPT 未配置时给模型的语音说明；只交代事实（标记写法与可选情绪），不写语气/长度规则。
   const DEFAULT_VOICE_PROMPT =
-    "在单独一行（行首）写 [语音] 会让这一行文字合成语音发出，不再发文字；写成 [语音:happy] 可指定情绪，可选 happy、sad、angry、fearful、disgusted、surprised、calm。这一行里的 @、[表情包#编号]、QQ 小黄脸标记既不会被念出来，表情包标记也不会被发送。";
+    "在 send_reply 的 text 里单独一行、行首写 [语音] 会让这一行文字合成语音发出，不再发文字；写成 [语音:happy] 可指定情绪，可选 happy、sad、angry、fearful、disgusted、surprised、calm。这一行里的 @ 与 QQ 小黄脸标记不会被念出来；表情包请放在 stickers 参数里。";
 
   // OPENCODE_ARGS 未配置时，默认以 `acp` 子命令启动（JSON-RPC over stdio 的 agent）。
   const opencodeArgs = list("OPENCODE_ARGS");

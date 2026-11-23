@@ -62,8 +62,14 @@ function groupMessage(text: string, extra: Record<string, unknown>[] = [], group
 // - prompts/systems：记录每次 deepseek 请求的用户消息（聊天记录）与系统提示词；
 // - tools：记录每次请求携带的工具定义（undefined 表示没挂）；
 // - actions：记录 callAction 名称（get_msg / get_group_member_info / get_group_info）；
-// - replies：模型输出的预置队列，按请求顺序依次弹出；回复用完后返回空串。
-function setup(decider: Deps["decider"], replies: string[], memory?: Deps["memory"], search?: Deps["search"]) {
+// - replies：模型输出的预置队列，按请求顺序依次弹出；每次统一返回一次 send_reply 调用。
+//   字符串元素等价于纯文字回复；需要表情包时用对象形式给出 stickers。
+function setup(
+  decider: Deps["decider"],
+  replies: (string | { text: string; stickers?: number[] })[],
+  memory?: Deps["memory"],
+  search?: Deps["search"],
+) {
   const sent: { target: unknown; message: unknown[] }[] = [];
   const prompts: string[] = [];
   const systems: string[] = [];
@@ -71,13 +77,29 @@ function setup(decider: Deps["decider"], replies: string[], memory?: Deps["memor
   const tools: unknown[] = [];
   const forwards: { target: unknown; nodes: unknown[] }[] = [];
   // fetch 桩：拦截 deepseek chat 请求——记录 tools / 系统提示词 / 转录提示词，
-  // 并按 replies 队列返回模型输出，全程不触网。
+  // 并按 replies 队列返回一次 send_reply 终局调用，全程不触网。
   globalThis.fetch = (async (_url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body));
     tools.push(body.tools);
     systems.push(body.messages[0].content);
     prompts.push(body.messages.at(-1).content);
-    return new Response(JSON.stringify({ choices: [{ message: { content: replies.shift() ?? "" } }] }), { status: 200 });
+    const item = replies.shift();
+    const args = item === undefined ? { text: "" } : typeof item === "string" ? { text: item } : item;
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: "",
+              tool_calls: [
+                { id: "c1", type: "function", function: { name: "send_reply", arguments: JSON.stringify(args) } },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200 },
+    );
   }) as typeof fetch;
   // 假 NapCat 客户端：
   // - sendMessage/sendForward 记录发送，sendForward 受 forwardFails 控制（用于降级测试）；
@@ -195,7 +217,8 @@ test("blank model output sends nothing", async () => {
 });
 
 // 表情包先识图再进入判断：decider 看到的文本是 [表情包：猫猫叹气]（识图有延迟，会话会等媒体就绪）；
-// 模型回复里合法编号 #3 发出对应图片段，#99 不存在被跳过，共发 2 条。
+// 模型通过 send_reply 的 stickers 给出编号：合法编号 #3 发出对应图片段，共发 2 条；
+// #99 不在清单里，在参数校验阶段就被过滤（走不到 toSegments 的未知 id 分支）。
 test("stickers are described before decider sees them and can be sent back", async () => {
   // 收藏库替身：observe 延迟 20ms 返回描述，模拟识图耗时；list/byId/toSegment 提供发送素材。
   const described: string[] = [];
@@ -211,7 +234,7 @@ test("stickers are described before decider sees them and can be sent back", asy
   const { runtime, sent, prompts } = setup(async (state) => {
     described.push((state as { new_messages: { text: string }[] }).new_messages[0]!.text);
     return { should_reply: 0.9, addressed: 0.2 };
-  }, ["确实\n[表情包#3]\n[表情包#99]"]);
+  }, [{ text: "确实", stickers: [3, 99] }]);
   // 构造后注入替身（deps 是构造参数）：直接替换私有字段以模拟真实收藏库。
   (runtime as unknown as { deps: { stickers: unknown } }).deps.stickers = store;
 
@@ -298,7 +321,8 @@ test("@ names are looked up once and shown to decider and the model", async () =
 });
 
 // 搜索工具挂载条件 = needs_search > 0.1 且 MCP 搜索可用：
-// 0.31 达标挂 MCP 工具；0.05 不挂；不可用时哪怕 0.9 也不挂（tools[1]、tools[2] 为 undefined）。
+// 0.31 达标挂 MCP 工具；0.05 不挂；不可用时哪怕 0.9 也不挂。
+// send_reply 是常驻终局工具，每轮都在（排在组工具之后），所以用「是否含 search」判断。
 test("search tools are offered when decider scores it above 0.1 and the MCP server is usable", async () => {
   let usable = true;
   const scores = [0.31, 0.05, 0.9];
@@ -325,9 +349,12 @@ test("search tools are offered when decider scores it above 0.1 and the MCP serv
   usable = false;
   runtime.handle(groupMessage("今天比分多少", [at]));
   await wait(200);
-  assert.equal((tools[0] as { function: { name: string } }[])[0]!.function.name, "search");
-  assert.equal(tools[1], undefined);
-  assert.equal(tools[2], undefined);
+  // 组工具排在终局工具之前：命中搜索的那轮是 [search, send_reply]，其余轮只剩 send_reply。
+  const names = (index: number) =>
+    ((tools[index] as { function: { name: string } }[] | undefined) ?? []).map((tool) => tool.function.name);
+  assert.deepEqual(names(0), ["search", "send_reply"]);
+  assert.deepEqual(names(1), ["send_reply"]);
+  assert.deepEqual(names(2), ["send_reply"]);
 });
 
 // 长回复（REPLY_FORWARD_PARTS=3）：首行单独发普通消息，其余合并成一条转发（node 用 bot 昵称）；
