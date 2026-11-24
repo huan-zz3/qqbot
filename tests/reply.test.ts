@@ -5,7 +5,7 @@
  * - postProcess：空白输出、Markdown/名字前缀清理、按行成条、长度与条数上限、
  *   旧 [表情包#编号] 暗号原样保留为正文；
  * - buildReplyParts / sendReplyTool：终局工具参数转片段（去重、过滤未知编号、空正文只有表情）；
- * - buildSystemPrompt / buildTranscript：提示词只列事实（表情包、记忆、搜索能力），
+ * - buildSystemPrompt / buildTranscript：提示词只列事实（表情包、记忆、搜索能力、发送机制），
  *   聊天记录格式（时间、★ 待回应、bot 自称「你」）；
  * - planSends：短回复逐条发、长回复首条单发其余合并转发、表情包保留为普通消息；
  * - dropRepeatedEndings：近期用过两次的结尾 emoji/表情会被去掉；
@@ -193,6 +193,43 @@ test("identity and rules render as separate layers", () => {
   const empty = buildSystemPrompt({ ...base, personaIdentity: "", personaRules: "" }, []);
   assert.match(empty, /你是「小猫」。/);
   assert.doesNotMatch(empty, /必须遵守的人设与行为准则/);
+});
+
+// 发送机制句必须落在 system 提示词最后一段：长人设/长记忆会稀释中段说明，模型容易直接开始写正文；
+// 末尾陈述「最终没调用 send_reply 只能按纯文本兜底（不带表情包）」，让模型清楚不调用的后果；
+// 无条件出现，措辞固定（挪回中段、或在它之后再加段落都会失败）。
+test("system prompt ends with the send-mechanism statement", () => {
+  const mechanism =
+    "发送机制：调用 send_reply 时，正文与表情包都取自它的参数；最终没有调用它时，系统只能按纯文本兜底发出正文（不带表情包）。";
+  const base = {
+    scope: "group" as const,
+    sessionLabel: "测试群",
+    botName: "小猫",
+    personaIdentity: "",
+    personaRules: "",
+    records: [],
+    pending: new Set<never>(),
+    stickers: [],
+    memories: [],
+    now: Date.now(),
+  };
+  // 长人设/记忆/表情只会往机制句前面加段落，不影响它落在最后。
+  const full = {
+    ...base,
+    personaIdentity: "是群里的一员。",
+    personaRules: "必须遵守：只回答游戏问题。",
+    stickers: [{ id: 3, description: "猫猫叹气" }],
+    memories: ["李四：在北京工作"],
+  };
+  const prompts = [
+    buildSystemPrompt(base, []),
+    buildSystemPrompt(full, []),
+    buildSystemPrompt(full, ["search_tool"], true),
+  ];
+  for (const prompt of prompts) {
+    // 按空行切段：最后一段必须正好是机制句（不是「包含」）。
+    assert.equal(prompt.trimEnd().split(/\n{2,}/).at(-1), mechanism);
+  }
 });
 
 // 聊天记录格式：bot 自己的消息标注「小猫（你）」并显示 [时:分]（Asia/Shanghai，

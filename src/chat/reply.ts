@@ -2,8 +2,8 @@
  * reply.ts —— 回复生成与发送规划：构建提示词、解析模型输出、决定分条发送还是合并转发。
  *
  * 输出约定（与提示词一一对应）：
- * - 模型必须调用终局工具 send_reply，正文走 text（每行一条消息），表情包编号走 stickers；
- *   聊天记录里的 [表情包：描述] 只是展示文字（提示词已点明）。
+ * - 模型应调用终局工具 send_reply，正文走 text（每行一条消息），表情包编号走 stickers；
+ *   没调但有正文时按纯文本兜底（无表情）并记 warn；聊天记录里的 [表情包：描述] 只是展示文字。
  * - send_reply 的 text 里单独一行 [语音] / [语音:情绪] 表示把该行合成语音发出（VOICE_ENABLED 开启时）。
  * - 回复里写的 @名字 由发送层变成真 @（runtime.ts -> napcat/message.js textToSegments）。
  *
@@ -85,11 +85,11 @@ export function buildSystemPrompt(ctx: ReplyContext, toolNames: string[], search
   }
   lines.push(
     `你在${scene}里，现在是北京时间 ${now}。`,
-    "你的回复通过 send_reply 工具的 text 发出；text 里每一行会作为一条单独的消息发出，QQ 不渲染 Markdown。",
+    "回复的每一行会作为一条单独的消息发出，QQ 不渲染 Markdown。",
   );
   if (toolNames.length > 0) {
     // 只有真挂了其它工具才提这条机制；没挂就不提（避免模型空谈不存在的能力）。
-    lines.push("send_reply 与其它工具出现在同一轮时会被忽略：需要调用其它工具时，先等它们返回结果，再调用 send_reply。");
+    lines.push("send_reply 与其它工具出现在同一轮时会被忽略：可执行的普通工具会先执行，之后单独调用 send_reply 才会被采纳。");
   }
   if (ctx.memories.length > 0) {
     lines.push("", "你记得的关于他们的事：", ...ctx.memories.map((memory) => `- ${memory}`), "");
@@ -133,6 +133,13 @@ export function buildSystemPrompt(ctx: ReplyContext, toolNames: string[], search
     // 语气词标签只在后端支持时给出，否则模型可能写出无效标签。
     if (supportsTags()) lines.push(`可以在语音文本里写语气词标签：${VOICE_TAG_LIST}`);
   }
+  // 机制句放最后：人设与记忆会把中段说明稀释掉，长文本请求下模型容易直接开始写正文。
+  // 只陈述机制（不是行为规则）：不调用时走纯文本兜底（不带表情包），不能写成「不会被发送」
+  // ——generateReply 的兜底路径会照样发送正文并写入历史。
+  lines.push(
+    "",
+    "发送机制：调用 send_reply 时，正文与表情包都取自它的参数；最终没有调用它时，系统只能按纯文本兜底发出正文（不带表情包）。",
+  );
   return lines.join("\n");
 }
 
@@ -458,7 +465,8 @@ export type ReplyTools = {
 /**
  * 生成回复：拼 system + 聊天记录交给 deepseek（可能带工具循环），再解析成片段。
  * 联网搜索与 opencode 各成一个工具组，各自独立计轮（上限见 config.search/opencode.maxToolRounds）。
- * send_reply 是常驻的终局工具：命中即结束循环，正文与表情包都在它的参数里。
+ * send_reply 是常驻的终局工具：命中即结束循环，正文与表情包都在它的参数里；
+ * 未命中但有正文时按纯文本兜底（无表情）并记 warn。
  * @param ctx 会话快照。
  * @param backends 本次可挂载的后端；缺省表示都不挂。
  * @returns 空数组表示模型未产出有效内容（上层按异常处理，记 warn 且不发送）。
