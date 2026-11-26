@@ -16,8 +16,9 @@
  * GATE_DIRECT_USERS 命中），正文点名、私聊、纯反应均不触发；搜索则一律挂上，交给模型判断。
  * GATE_DIRECT_USERS 名单里的 QQ 被 @/被回复也视同 bot 自己（direct），两条路径一致生效。
  *
- * 强制路径：runtime 在某个群累计的未回复消息达到 GATE_FORCE_REPLY_MESSAGES 时，通过 ctx.force
- * 要求本轮强制回复一次——判定照常进行（搜索建议不变），只把回复结论置为 true（来源标为 rule）。
+ * 强制路径：runtime 在某个群累计的未回复消息达到该群配置的条数时，通过 ctx.force
+ * 要求本轮强制回复一次——判定照常进行（搜索建议不变），只把回复结论置为 true（来源标为 rule）；
+ * mode 为 image 时 runtime 只画图不写正文。
  *
  * 关键约束：@ 和被回复只是**降低阈值**的提示，绝不强制回复；机器人最近一段时间的活跃度
  * 也放进 state 交给 decider 自己权衡，代码里没有硬性冷却。
@@ -43,8 +44,8 @@ export type GateContext = {
   presence: Presence; // 最近窗口内的活跃度统计
   now: number; // 当前时间戳（毫秒），用于相对时间
   // 累计强制回复：本批所在群已累计足够多未回复消息时由 runtime 传入，判定层据此强制回复一次。
-  // count 为该群当前累计条数、threshold 为触发条数，仅用于日志展示。
-  force?: { count: number; threshold: number } | undefined;
+  // count 为该群当前累计条数、threshold 为触发条数、mode 为强制模式（text/image），均用于日志展示。
+  force?: { count: number; threshold: number; mode: "text" | "image" } | undefined;
 };
 
 /** decider 给出的原始概率与当次生效的阈值（写进日志便于调参）。 */
@@ -151,7 +152,7 @@ export async function decide(ctx: GateContext, decider: Decider | undefined): Pr
     ...decision,
     reply: true,
     source: "rule",
-    reason: `${decision.reason}; forced (${ctx.force.count}>=${ctx.force.threshold})`,
+    reason: `${decision.reason}; forced (${ctx.force.count}>=${ctx.force.threshold}) mode=${ctx.force.mode}`,
   };
 }
 

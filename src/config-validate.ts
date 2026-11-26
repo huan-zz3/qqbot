@@ -225,16 +225,40 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
 
   // 累计强制回复：缺项或配错会让「开了却没生效」被无声忽略。
   if (cfg.gate.forceReply.enabled) {
-    if (cfg.gate.forceReply.messages <= 0) {
-      errors.push("GATE_FORCE_REPLY_ENABLED=true 但 GATE_FORCE_REPLY_MESSAGES 必须为正数");
+    const groups = cfg.gate.forceReply.groups;
+    if (groups.size === 0) {
+      errors.push(
+        "GATE_FORCE_REPLY_ENABLED=true 但未配置任何生效群（GATE_FORCE_REPLY_GROUPS 或 GATE_FORCE_REPLY_<n>_GROUPS）",
+      );
     }
-    if (cfg.gate.forceReply.groups.size === 0) {
-      errors.push("GATE_FORCE_REPLY_ENABLED=true 但 GATE_FORCE_REPLY_GROUPS 为空");
+    let hasImage = false;
+    for (const [id, group] of groups) {
+      if (!Number.isInteger(group.messages) || group.messages <= 0) {
+        errors.push(`强制回复组 ${group.source} 的群 ${id} 的触发条数必须是正整数（当前 ${group.messages}）`);
+      }
+      if (group.mode !== "text" && group.mode !== "image") {
+        errors.push(`强制回复组 ${group.source} 的群 ${id} 的模式只能是 text/image（当前 ${group.mode}）`);
+      }
+      if (group.mode === "image") hasImage = true;
+      // 生效群必须都在 BOT_GROUPS 内，否则机器人本就不参与该群，配了也不会生效。
+      if (!cfg.bot.groups.has(id)) {
+        errors.push(`强制回复组 ${group.source} 的群 ${id} 不在 BOT_GROUPS 内`);
+      }
     }
-    // 生效群必须都在 BOT_GROUPS 内，否则机器人本就不参与该群，配了也不会生效。
-    const outside = [...cfg.gate.forceReply.groups].filter((id) => !cfg.bot.groups.has(id));
-    if (outside.length > 0) {
-      errors.push(`GATE_FORCE_REPLY_GROUPS 含不在 BOT_GROUPS 内的群：${outside.join(",")}`);
+    if (hasImage && !cfg.gen.enabled) {
+      errors.push("强制回复配置含 image 组，但 GEN_ENABLED=false（强制轮不会挂生图工具，会每次静默）");
+    }
+  }
+
+  // 入群欢迎图：依赖生图后端（GEN_ENABLED），头像地址必须带 {qq} 才能按人取图。
+  if (cfg.welcome.image.enabled) {
+    if (!cfg.welcome.enabled) errors.push("WELCOME_IMAGE_ENABLED=true 但 WELCOME_ENABLED=false");
+    if (!cfg.gen.enabled) errors.push("WELCOME_IMAGE_ENABLED=true 但 GEN_ENABLED=false（欢迎图复用生图后端）");
+    if (!cfg.welcome.image.avatarUrl.includes("{qq}")) {
+      errors.push(`WELCOME_IMAGE_AVATAR_URL 必须包含 {qq}，否则所有人共用同一张头像（当前 ${cfg.welcome.image.avatarUrl}）`);
+    }
+    if (!Number.isFinite(cfg.welcome.image.minIntervalMs) || cfg.welcome.image.minIntervalMs < 0) {
+      errors.push(`WELCOME_IMAGE_MIN_INTERVAL_MS 必须是 >= 0 的有限数（当前 ${cfg.welcome.image.minIntervalMs}）`);
     }
   }
 

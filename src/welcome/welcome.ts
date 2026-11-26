@@ -1,9 +1,12 @@
 /**
- * welcome.ts —— 入群欢迎：新成员入群时 @ 其发送一条固定文本。
+ * welcome.ts —— 入群欢迎：新成员入群时 @ 其发送一条固定文本，可选再补发一张欢迎图。
  *
  * 独立旁路：不走 decider，也不写会话历史/长期记忆，与群管理互不相关。
  * 触发条件（依次短路）：功能已启用、电源开关开启、群在 WELCOME_GROUPS 内、入群者不是机器人自己。
  * 受 /启动 /停止 约束；发送失败只记 warn，不重试、不向上抛。
+ *
+ * 欢迎图（WELCOME_IMAGE_ENABLED）复用 GEN 的生图客户端 / 风格库 / 导演：文本先发，图后补。
+ * 只有文本发送成功后才尝试生图；任一步失败都只 warn 并放弃本次图片（群里不补发任何兜底文本）。
  *
  * 约束/坑：
  * - 群范围来自 WELCOME_GROUPS（独立于 MODERATION_GROUPS）。
@@ -11,20 +14,52 @@
  * - handle 为 fire-and-forget，单个事件异常不影响后续事件。
  */
 import { config } from "../config.js";
+import { downloadImage } from "../chat/media.js";
+import { buildFallbackPrompt, runDirector, shouldSkipDirector } from "../gen/director.js";
 import { logger } from "../logger.js";
 import type { NapcatClient } from "../napcat/client.js";
 import { textSegment } from "../napcat/message.js";
 import type { GroupIncreaseEvent, Segment } from "../napcat/types.js";
 
-/** 依赖注入：只列出本模块用到的客户端能力，外加可选的电源开关。 */
-export type WelcomeDeps = {
-  client: Pick<NapcatClient, "selfId" | "sendMessage">;
-  // 管理员 /启动 /停止 的开关；关闭时跳过。
-  power?: { readonly on: boolean };
+/** 一份图片载荷：原始字节与 MIME（下载的头像、导演参考图、生成的欢迎图共用同一形状）。 */
+type ImagePayload = { bytes: Buffer; mime: string };
+
+/** 欢迎图后端：复用 GEN 的出图客户端与风格库，不直接依赖具体实现。 */
+export type WelcomeImageBackend = {
+  styles: { names(): string[]; read(name: string): string };
+  client: {
+    /** 同步占位并返回 ticket；队列满抛错。 */
+    reserve(): number;
+    /** 归还名额（幂等）：generate 结束自己也会释放，提前放弃时重复调用无副作用。 */
+    release(ticket: number): void;
+    generate(
+      ticket: number,
+      input: { prompt: string; reference?: ImagePayload },
+    ): Promise<ImagePayload>;
+  };
 };
 
-/** 入群欢迎主体：监听入群通知并 @ 新成员发送固定文本。 */
+/** 依赖注入：只列出本模块用到的客户端能力，外加可选的电源开关与生图后端。 */
+export type WelcomeDeps = {
+  client: Pick<NapcatClient, "selfId" | "sendMessage" | "callAction">;
+  // 管理员 /启动 /停止 的开关；关闭时跳过。
+  power?: { readonly on: boolean };
+  // 欢迎图后端；缺失时只发文本（WELCOME_IMAGE_ENABLED 打开也会被校验拦在启动前）。
+  imageGen?: WelcomeImageBackend;
+  // 测试注入：头像下载、导演改写；缺省走 media.downloadImage 与 gen/director.runDirector。
+  download?: (url: string) => Promise<ImagePayload>;
+  director?: (input: {
+    styleText: string;
+    userPrompt: string;
+    reference?: ImagePayload;
+  }) => Promise<string>;
+};
+
+/** 入群欢迎主体：监听入群通知并 @ 新成员发送固定文本，可选补发欢迎图。 */
 export class Welcome {
+  // 每个群上次发欢迎图的时间；用于 WELCOME_IMAGE_MIN_INTERVAL_MS 限流（防入群刷屏打爆生图队列）。
+  private readonly lastImageAt = new Map<number, number>();
+
   constructor(private readonly deps: WelcomeDeps) {}
 
   /** 事件入口：同步返回，实际发送在后台异步进行，不阻塞 WebSocket 回调。 */
@@ -60,6 +95,129 @@ export class Welcome {
       logger.info(`[welcome] 群 ${groupId} 已欢迎新成员 ${event.user_id}：${config.welcome.text}`);
     } catch (error) {
       logger.warn(`[welcome] 群 ${groupId} 欢迎新成员 ${event.user_id} 失败: ${(error as Error).message}`);
+      return; // 文本都没发出去，不再补图
+    }
+    // 文本先发，图后补；整体兜底，绝不向上抛。
+    try {
+      await this.sendImage(event, groupId);
+    } catch (error) {
+      logger.warn(`[welcome] 群 ${groupId} 欢迎图失败: ${(error as Error).message}`);
+    }
+  }
+
+  /** 生成并发送欢迎图；任何一步失败只 warn 并放弃本次图片，不补发兜底文本。 */
+  private async sendImage(event: GroupIncreaseEvent, groupId: number): Promise<void> {
+    const image = config.welcome.image;
+    const gen = this.deps.imageGen;
+    if (!image.enabled) return;
+    if (!gen) {
+      logger.warn(`[welcome] 群 ${groupId} 欢迎图已启用但没有生图后端（GEN_ENABLED 应为 true），跳过`);
+      return;
+    }
+
+    // 按群限流：检查通过后立即记时间，防止并发入群事件都通过检查。
+    if (image.minIntervalMs > 0) {
+      const last = this.lastImageAt.get(groupId);
+      if (last !== undefined && Date.now() - last < image.minIntervalMs) {
+        logger.debug(`[welcome] 群 ${groupId} 距上次欢迎图不足 ${image.minIntervalMs}ms，跳过本次`);
+        return;
+      }
+    }
+    this.lastImageAt.set(groupId, Date.now());
+
+    // 并行取成员名与群名：任一失败都不阻断，用兜底值继续。
+    const [name, groupName] = await Promise.all([
+      this.deps.client
+        .callAction<{ nickname?: string; card?: string }>("get_group_member_info", {
+          group_id: groupId,
+          user_id: event.user_id,
+          no_cache: true,
+        })
+        .then((response) => response.data.card?.trim() || response.data.nickname?.trim() || "新入群用户")
+        .catch((error: Error) => {
+          logger.warn(`[welcome] 群 ${groupId} 查询新成员 ${event.user_id} 昵称失败，用兜底名：${error.message}`);
+          return "新入群用户";
+        }),
+      this.deps.client
+        .callAction<{ group_name?: string }>("get_group_info", { group_id: groupId })
+        .then((response) => response.data.group_name?.trim() || String(groupId))
+        .catch((error: Error) => {
+          logger.warn(`[welcome] 群 ${groupId} 查询群名失败，用群号：${error.message}`);
+          return String(groupId);
+        }),
+    ]);
+
+    // 渲染画面描述模板。
+    const prompt = image.prompt
+      .replaceAll("{name}", name)
+      .replaceAll("{qq}", String(event.user_id))
+      .replaceAll("{group}", groupName);
+
+    // 头像：下载失败就不生图（缺参考图会生成与本人无关的图，不如不发）。
+    const url = image.avatarUrl.replaceAll("{qq}", String(event.user_id));
+    let avatar: ImagePayload;
+    try {
+      avatar = await (this.deps.download?.(url) ?? downloadImage(url, config.images.maxBytes));
+    } catch (error) {
+      logger.warn(`[welcome] 群 ${groupId} 下载新成员头像失败，跳过欢迎图：${(error as Error).message}`);
+      return;
+    }
+
+    // 风格：配置写错就 warn 跳过，不静默换风格。
+    const wanted = image.style || config.gen.defaultStyle;
+    const names = gen.styles.names();
+    if (wanted && !names.includes(wanted)) {
+      logger.warn(`[welcome] 群 ${groupId} 欢迎图风格「${wanted}」不在风格库（可用：${names.join("、")}），跳过`);
+      return;
+    }
+    const styleName = wanted || names[0]!;
+    let styleText: string;
+    try {
+      styleText = gen.styles.read(styleName);
+    } catch (error) {
+      logger.warn(`[welcome] 群 ${groupId} 读取欢迎图风格「${styleName}」失败，跳过：${(error as Error).message}`);
+      return;
+    }
+
+    // 导演改写：带参考图，未配导演端点时跳过；导演失败回退中文直拼。
+    let finalPrompt: string;
+    if (shouldSkipDirector(true)) {
+      finalPrompt = buildFallbackPrompt(styleText, prompt);
+    } else {
+      try {
+        const run = this.deps.director ?? runDirector;
+        finalPrompt = await run({ styleText, userPrompt: prompt, reference: avatar });
+      } catch (error) {
+        logger.warn(`[welcome] 群 ${groupId} 导演改写失败，改用中文直拼提示词：${(error as Error).message}`);
+        finalPrompt = buildFallbackPrompt(styleText, prompt);
+      }
+    }
+
+    // 出图：先占位（队列满直接放弃）；generate 内部 finally 会释放，失败这里再幂等 release。
+    let ticket: number;
+    try {
+      ticket = gen.client.reserve();
+    } catch (error) {
+      logger.warn(`[welcome] 群 ${groupId} 欢迎图入队失败，跳过：${(error as Error).message}`);
+      return;
+    }
+    let picture: ImagePayload;
+    try {
+      picture = await gen.client.generate(ticket, { prompt: finalPrompt, reference: avatar });
+    } catch (error) {
+      gen.client.release(ticket);
+      logger.warn(`[welcome] 群 ${groupId} 欢迎图生成失败，跳过：${(error as Error).message}`);
+      return;
+    }
+
+    // 发送：失败只 warn，不发兜底文本、不 @、不写历史。
+    try {
+      await this.deps.client.sendMessage({ groupId }, [
+        { type: "image", data: { file: `base64://${picture.bytes.toString("base64")}` } },
+      ]);
+      logger.info(`[welcome] 群 ${groupId} 已给新成员 ${event.user_id} 发送欢迎图（风格 ${styleName}）`);
+    } catch (error) {
+      logger.warn(`[welcome] 群 ${groupId} 欢迎图发送失败: ${(error as Error).message}`);
     }
   }
 }

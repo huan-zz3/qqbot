@@ -81,6 +81,12 @@ function idSet(name: string): Set<number> {
   return ids;
 }
 
+/** 强制回复模式：text = 正常文字回复；image = 只画一张图、不写正文。 */
+export type ForceReplyMode = "text" | "image";
+
+/** 一个生效群的强制回复配置：触发条数、模式与来源组名（默认组 / #n，便于错误与日志定位）。 */
+export type ForceReplyGroup = { messages: number; mode: ForceReplyMode; source: string };
+
 /**
  * 读「定时执行命令」任务：扫描 process.env 里形如 EXEC_<n>_CRON / EXEC_<n>_SHELL 的键，
  * 收集去重后的编号并按升序组装成任务数组（允许跳号）。
@@ -100,6 +106,52 @@ function execJobs(): { index: number; cron: string; shell: string }[] {
 }
 
 /**
+ * 按群组装强制回复配置。默认组来自 GATE_FORCE_REPLY_GROUPS（全局 messages / mode），
+ * 编号组（GATE_FORCE_REPLY_<n>_GROUPS 等）按编号升序后写、覆盖默认组与前面的编号组，
+ * 每次覆盖往 conflicts 里记一条可读说明。
+ * 空值/非法值不在这里丢弃（messages 保留 0、mode 保留原字符串），交给 config-validate.ts 判错；
+ * 编号组配了 MESSAGES/MODE 却缺 GROUPS 时该组不会生效，记一条 issue（启动 warn、/重载 拒绝），不静默。
+ * 所有键都经 str/num/idSet 读取以记入 usedKeys（/重载 的 unknown 判定依赖它）。
+ */
+function forceReplyGroups(): { groups: Map<number, ForceReplyGroup>; conflicts: string[] } {
+  const groups = new Map<number, ForceReplyGroup>();
+  const conflicts: string[] = [];
+
+  // 默认组：三个键无论名单是否为空都要读一遍（记 usedKeys）。
+  const defaultMessages = num("GATE_FORCE_REPLY_MESSAGES", 20);
+  const globalMode = str("GATE_FORCE_REPLY_MODE", "text").toLowerCase();
+  for (const id of idSet("GATE_FORCE_REPLY_GROUPS")) {
+    groups.set(id, { messages: defaultMessages, mode: globalMode as ForceReplyMode, source: "默认组" });
+  }
+
+  // 编号组：扫描出现的编号（允许跳号），按升序应用。
+  const indices = new Set<number>();
+  for (const key of Object.keys(process.env)) {
+    const match = /^GATE_FORCE_REPLY_(\d+)_(?:GROUPS|MESSAGES|MODE)$/.exec(key);
+    if (match) indices.add(Number(match[1]));
+  }
+  for (const index of [...indices].sort((a, b) => a - b)) {
+    const source = `#${index}`;
+    const groupsKey = `GATE_FORCE_REPLY_${index}_GROUPS`;
+    // 缺 MESSAGES 默认 0（校验层会拒绝）；缺 MODE 继承全局 mode。
+    const messages = num(`GATE_FORCE_REPLY_${index}_MESSAGES`, 0);
+    const mode = str(`GATE_FORCE_REPLY_${index}_MODE`, globalMode).toLowerCase();
+    // GROUPS 缺失或为空：该组没有生效群，配了的 MESSAGES/MODE 会被无声忽略，记 issue 保持可见
+    // （GROUPS 有值但全是非法 QQ 号时 idSet 已记 issue，不重复报）。
+    if (!(process.env[groupsKey]?.trim())) {
+      issues.push(`${groupsKey} 为空或未配置，编号组 #${index} 不会生效（其 MESSAGES/MODE 被忽略）`);
+    }
+    for (const id of idSet(groupsKey)) {
+      const previous = groups.get(id);
+      if (previous) conflicts.push(`群 ${id} 的强制回复配置从 ${previous.source} 覆盖为 ${source}`);
+      groups.set(id, { messages, mode: mode as ForceReplyMode, source });
+    }
+  }
+
+  return { groups, conflicts };
+}
+
+/**
  * 读文本文件（UTF-8）并去掉首尾空白。path 为空返回空串；
  * 读取失败直接抛错终止启动（绝不静默回退），错误信息带上变量名与原始路径以便排查。
  */
@@ -111,6 +163,13 @@ function textFile(path: string, source: string): string {
     throw new Error(`读取 ${source} 指向的文件失败：${path}（${(error as Error).message}）`);
   }
 }
+
+/** GATE_FORCE_REPLY_IMAGE_PROMPT 未配置时，强制生图轮追加给模型的指令。 */
+const DEFAULT_FORCE_IMAGE_PROMPT =
+  "这一轮请调用一次 generate_image，画面取自当前聊天上下文；不要用 send_reply 写正文，只需要画图。";
+
+/** WELCOME_IMAGE_PROMPT 未配置时的欢迎图画面描述模板（{name}/{qq}/{group} 会被替换）。 */
+const DEFAULT_WELCOME_IMAGE_PROMPT = "为刚加入群聊的新成员 {name}（QQ {qq}）画一张欢迎图，群名：{group}";
 
 /**
  * 构建整份配置。入口清空 issues / usedKeys（即 configBuildMeta 只反映最近一次 build）。
@@ -156,6 +215,9 @@ export function buildConfig() {
 
   // OPENCODE_ARGS 未配置时，默认以 `acp` 子命令启动（JSON-RPC over stdio 的 agent）。
   const opencodeArgs = list("OPENCODE_ARGS");
+
+  // 强制回复按群配置：默认组 + 编号组覆盖，冲突文案供启动时 warn。
+  const forceReply = forceReplyGroups();
 
   return {
     // 日志级别：debug/info/warn/error/silent。
@@ -233,13 +295,17 @@ export function buildConfig() {
       },
       // 累计强制回复：指定群内各自累计自上次发言/上次强制以来的群消息，达到条数后下一次判断强制回复一次
       // （绕过 should_reply 阈值，但搜索建议照常来自 decider）。关闭时不计数、不强制。
-      // 启用时 GROUPS 必须非空、都在 BOT_GROUPS 内，且 MESSAGES 为正，否则报错（见 config-validate.ts）。
+      // 默认组由 GATE_FORCE_REPLY_GROUPS 统一定义；编号组（_<n>_GROUPS/_MESSAGES/_MODE）可按群覆盖，
+      // 覆盖关系记在 conflicts 里。启用时各组条数必须为正、mode 只能是 text/image、群都在 BOT_GROUPS 内
+      // （见 config-validate.ts）。
       forceReply: {
         enabled: bool("GATE_FORCE_REPLY_ENABLED", false),
-        // 生效的群号（逗号/空白分隔），各群独立计数与清零。
-        groups: idSet("GATE_FORCE_REPLY_GROUPS"),
-        // 触发条数：累计这么多条群消息就强制回复一次。
-        messages: num("GATE_FORCE_REPLY_MESSAGES", 20),
+        // 生效群 → 各自的条数、模式与来源组名。
+        groups: forceReply.groups,
+        // 编号组覆盖默认组（或更小编号组）时的可读说明，启动时逐条 warn。
+        conflicts: forceReply.conflicts,
+        // image 模式追加给模型的指令；留空用内置默认。
+        imagePrompt: str("GATE_FORCE_REPLY_IMAGE_PROMPT", DEFAULT_FORCE_IMAGE_PROMPT),
       },
     },
     // 通用 decider 判定服务：决定该不该发言、要不要挂联网搜索（端点/密钥/模型全部来自 .env，代码无 provider 默认值）。
@@ -562,6 +628,19 @@ export function buildConfig() {
       groups: idSet("WELCOME_GROUPS"),
       // 入群欢迎固定文本。
       text: str("WELCOME_TEXT"),
+      // 欢迎图：文本发完后补发一张图，复用 GEN 的客户端 / 风格库 / 导演。
+      // WELCOME_IMAGE_ENABLED 依赖 GEN_ENABLED（校验见 config-validate.ts），且自己的开关独立于 WELCOME_ENABLED。
+      image: {
+        enabled: bool("WELCOME_IMAGE_ENABLED", false),
+        // 画面描述模板：{name} / {qq} / {group} 会被替换。
+        prompt: str("WELCOME_IMAGE_PROMPT", DEFAULT_WELCOME_IMAGE_PROMPT),
+        // 风格名；留空用 GEN_DEFAULT_STYLE，仍为空则取风格库第一个。
+        style: str("WELCOME_IMAGE_STYLE"),
+        // 新成员头像地址，{qq} 会被替换；必须含 {qq}，否则所有人同一张头像（校验拒绝）。
+        avatarUrl: str("WELCOME_IMAGE_AVATAR_URL", "https://q1.qlogo.cn/g?b=qq&nk={qq}&s=640"),
+        // 同群两次欢迎图的最小间隔（毫秒）；0 表示不限。防入群刷屏时并发打爆生图队列。
+        minIntervalMs: num("WELCOME_IMAGE_MIN_INTERVAL_MS", 0),
+      },
     },
     // 定时执行本地 shell 命令（多条）：每条自带 cron（时区固定 Asia/Shanghai），到点在本机执行，只写日志。
     // 独立旁路：不发消息、不进聊天历史/记忆，也不受 /启动 /停止 约束。配置非法时报错（见 config-validate.ts / index.ts）。
@@ -593,11 +672,12 @@ export type AgentClientConfig = typeof config.agentClient;
  * 把 next 深赋值到 target 里，保持 target 的对象身份（config 已被 20 个文件直接引用）。
  * 数组与 Set **整体替换**：它们会被构造器长期持有（如 opencode.args / exec.jobs），
  * 原地 splice / clear+add 会让那些持有者与 config 出现「半生效」的不一致。
+ * Map 同 Set：forceReply.groups 会被 runtime 现读，原地合并会残留已删除的群。
  */
 function deepAssign(target: Record<string, unknown>, source: Record<string, unknown>): void {
   for (const [key, value] of Object.entries(source)) {
     const current = target[key];
-    if (Array.isArray(value) || value instanceof Set) {
+    if (Array.isArray(value) || value instanceof Set || value instanceof Map) {
       target[key] = value;
       continue;
     }
@@ -607,7 +687,8 @@ function deepAssign(target: Record<string, unknown>, source: Record<string, unkn
       current !== null &&
       typeof current === "object" &&
       !Array.isArray(current) &&
-      !(current instanceof Set)
+      !(current instanceof Set) &&
+      !(current instanceof Map)
     ) {
       deepAssign(current as Record<string, unknown>, value as Record<string, unknown>);
       continue;

@@ -88,6 +88,10 @@ const RESTART_ONLY_KEYS = new Set<string>([
   // 其余键调用时现读，热生效。
   "GEN_ENABLED",
   "GEN_STYLE_DIR",
+  // 强制回复 MODE 与欢迎图都依赖 GEN_ENABLED 这一启动项（生图工具是否挂载在启动期决定）：
+  // 改了 GEN_ENABLED 不重启，模式/欢迎图就可能与生图后端不一致，故按启动项处理。
+  "GATE_FORCE_REPLY_MODE",
+  "WELCOME_IMAGE_ENABLED",
   "MEMORY_ENABLED",
   "MEMORY_FILE",
   "HISTORY_MAX_MESSAGES",
@@ -104,8 +108,8 @@ const RESTART_ONLY_KEYS = new Set<string>([
   "EXEC_MAX_OUTPUT_CHARS",
 ]);
 
-// 编号式任务变量同样在启动时注入构造器。
-const RESTART_ONLY_PATTERN = /^EXEC_\d+_(?:CRON|SHELL)$/;
+// 编号式任务变量同样在启动时注入构造器；强制回复编号组的 MODE 依赖 GEN_ENABLED，也按启动项处理。
+const RESTART_ONLY_PATTERN = /^(?:EXEC_\d+_(?:CRON|SHELL)|GATE_FORCE_REPLY_\d+_MODE)$/;
 
 /** 是否属于「改了要重启才完整生效」的变量。 */
 function isRestartOnly(key: string): boolean {

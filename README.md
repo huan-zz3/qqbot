@@ -49,7 +49,7 @@ NapCat ──WS──> 收消息 ──防抖合并──> decider 判断 ──
 
 机器人最近 5 分钟发了多少言、距上次发言多久，也一起放进 decider 的输入里，让它自己权衡别刷屏，代码里没有硬性冷却。decider 的输入不含人设（`state.bot` 只有名字与别名）。`should_reply` 的正文与 true/false 判定标准**完全取自** `GATE_REPLY_QUESTION_PROMPT` / `GATE_REPLY_TRUE_PROMPT` / `GATE_REPLY_FALSE_PROMPT`（代码不拼接任何内置文案；decider 可用时三项必配，缺任一启动即退出）。decider 不可用（或调用失败）时退化为规则兜底：只认直接指向机器人的信号——被 @、被回复、`GATE_DIRECT_USERS` 命中才回复；正文点名、私聊、纯反应消息都不再触发。想完全不用 decider，设 `DECIDER_ENABLED=false` 即可（显式开关）；把 `DECIDER_API_URL` / `DECIDER_API_KEY` / `DECIDER_MODEL` 任一留空也会停用（缺任一项即停用）。
 
-可选地，对 `GATE_FORCE_REPLY_GROUPS` 里指定的群，各自累计「自机器人上次发言以来收到的群消息数」；达到 `GATE_FORCE_REPLY_MESSAGES` 时，该群下一批判定**强制回复一次**（跳过 `should_reply` 阈值，搜索建议仍照常由 decider 给出），随后该群计数清零。机器人自身在群里发言、强制判定作出、或 `/停止` 时都会清零。私聊与未列出的群不受影响。
+可选地，对若干群启用「累计消息强制回复」：每个群各自累计「自机器人上次发言以来收到的群消息数」，达到该群阈值时下一批判定**强制回复一次**（跳过 `should_reply` 阈值，搜索建议仍照常由 decider 给出），随后该群计数清零。阈值可按群分组建：默认组用 `GATE_FORCE_REPLY_GROUPS` / `_MESSAGES` / `_MODE`，编号组用 `GATE_FORCE_REPLY_<n>_GROUPS` / `_MESSAGES` / `_MODE`（允许跳号；同一群在编号组里时以编号组为准，启动日志会记一条覆盖告警）。`_MODE=image` 时这一轮会追加指令、要求模型只画一张图不写正文（调用一次 `generate_image`，需要 `GEN_ENABLED=true`；图生成成功时模型给出的其它内容照常发送）；生图失败、队列满或模型没调用时**本轮保持静默**，只记日志。机器人自身在群里发言、强制判定作出、或 `/停止` 时都会清零。私聊与未列出的群不受影响。
 
 ## 快速开始
 
@@ -231,8 +231,9 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 | `GATE_REPLY_QUESTION_PROMPT` | | `should_reply` 问题正文（唯一来源，代码不再拼接内置文案） |
 | `GATE_REPLY_TRUE_PROMPT` / `GATE_REPLY_FALSE_PROMPT` | | `should_reply` 的 true / false 判定标准（唯一来源）。decider 可用时三项缺任一，启动即报错退出 |
 | `GATE_FORCE_REPLY_ENABLED` | false | 启用「累计群消息强制回复」：指定群各自累计未回复的群消息，达到条数后下一次判断强制回复一次（跳过回复阈值，搜索建议照常来自 decider） |
-| `GATE_FORCE_REPLY_GROUPS` | | 生效的群号，逗号分隔；各群独立计数与清零。必须都在 `BOT_GROUPS` 内，启用时不能为空，否则启动报错退出 |
-| `GATE_FORCE_REPLY_MESSAGES` | 20 | 触发条数；启用时必须为正，否则启动报错退出 |
+| `GATE_FORCE_REPLY_GROUPS` / `_MESSAGES` / `_MODE` | / 20 / text | **默认组**：生效的群号（逗号分隔，各群独立计数与清零）、触发条数、回复方式（`text` 普通文字回复 / `image` 强制画一张图）。群必须都在 `BOT_GROUPS` 内；启用时至少要有一组生效群、条数为正，否则启动报错退出 |
+| `GATE_FORCE_REPLY_<n>_GROUPS` / `_MESSAGES` / `_MODE` | | **编号组**（`n` 为任意数字，允许跳号）：同一群出现在编号组时覆盖默认组；`_MODE` 省略则继承全局 `GATE_FORCE_REPLY_MODE`。任一 `image` 组都要求 `GEN_ENABLED=true`，否则启动报错退出 |
+| `GATE_FORCE_REPLY_IMAGE_PROMPT` | （内置指令） | `image` 强制轮追加给模型的指令（要求只画图、不写正文）；留空用内置默认，配了就整体替换 |
 | `DECIDER_ENABLED` | true | decider 总开关；设为 `false` 时即便端点/密钥/模型都配齐也不启用 decider，强制走规则兜底（只在被 @ / 被回复 / `GATE_DIRECT_USERS` 命中时发言），启动记一条 info 日志 |
 | `DECIDER_API_URL` / `DECIDER_MODEL` / `DECIDER_API_KEY` | Perplexity Decisions | 通用判定接口的端点 / 模型 / 密钥；`DECIDER_API_URL` 为空即停用 decider，退回规则兜底。`DECIDER_API_KEY` 可配多个（逗号/空格分隔），共用同一端点与模型：按顺序为优先级，某个失败就换下一个，成功者提升为最高优先级（仅进程内存，重启回到配置顺序） |
 | `OPENCODE_ENABLED` / `OPENCODE_CWD` | false / | 启用只读 OpenCode；`CWD` 是可访问的主仓库绝对路径（短名固定 `default`），一般留空（无源码对象的初步探查复用已有仓库短名当工作目录） |
@@ -284,8 +285,8 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 
 - `/重载` —— 重新读取 `.env`（连 `BOT_PERSONA_FILE` 指向的人设文件一起重读），无需重启进程。回复里会分别列出实际跳过的键，不会把没生效的东西说成"已生效"：
   - **立即生效**：各类阈值与防抖（`GATE_*`）、提示词（`GATE_REPLY_*`、`*_PROMPT`）、`BOT_NAME`/`BOT_ALIASES`/`BOT_PERSONA`/人设文件、`BOT_GROUPS`/`BOT_PRIVATE_USERS`/`BOT_ADMIN_USERS`/`BOT_BANNED_USERS`、`LOG_LEVEL`、`DEEPSEEK_*`、`VISION_*`、`VOICE_*`（不含 `VOICE_ENABLED`）、`MODERATION_*` 的阈值/提示词/秒数、`REPLY_*`、`FILES_MAX_FILES`、`MEMORY_LEARN_DELAY_MS`/`MEMORY_MAX_FACTS`、`*_CONTEXT_MESSAGES`、`STICKERS_PROMPT_LIMIT`、工具轮数上限——凡"每次用到时才读配置"的项。
-  - **需重启才完整生效**：连接与端点（`NAPCAT_WS_URL`/`NAPCAT_TOKEN`、`DECIDER_*`、`SEARCH_MCP_*`、`PROXY_URL`）、会拉子进程/监听的 `OPENCODE_*` 与 `AGENT_CLIENT_*`、`STICKERS_DIR`/`FILES_DIR`/`MEMORY_FILE`、`HISTORY_MAX_MESSAGES`/`HISTORY_MAX_AGE_MS`、各类 `*_ENABLED` 总开关（组件实例只在启动时创建），以及 `SCHEDULE_*`/`EXEC_*` 定时任务（已在跑的 CronJob 不会因 `/重载` 撤销）。例外：`PROMPT_DUMP_DIR` 重载即生效，但新目录需要事先存在，否则落盘只记警告。
-  - 校验不通过时**整批拒绝**：`process.env` 回滚、配置保持上一次的值，回复里逐条给出原因（非法数字/布尔、`GATE_FORCE_REPLY_GROUPS` 不在 `BOT_GROUPS` 内、上下文窗口超过 `HISTORY_MAX_MESSAGES`、`BOT_BANNED_USERS` 与管理员重叠等）。`.env` 不存在或读不到时同样拒绝，不会把配置清空成默认值。
+  - **需重启才完整生效**：连接与端点（`NAPCAT_WS_URL`/`NAPCAT_TOKEN`、`DECIDER_*`、`SEARCH_MCP_*`、`PROXY_URL`）、会拉子进程/监听的 `OPENCODE_*` 与 `AGENT_CLIENT_*`、`STICKERS_DIR`/`FILES_DIR`/`MEMORY_FILE`、`HISTORY_MAX_MESSAGES`/`HISTORY_MAX_AGE_MS`、各类 `*_ENABLED` 总开关（组件实例只在启动时创建），以及 `SCHEDULE_*`/`EXEC_*` 定时任务（已在跑的 CronJob 不会因 `/重载` 撤销）；强制回复的 `_MODE`（`GATE_FORCE_REPLY_MODE` / `GATE_FORCE_REPLY_<n>_MODE`，依赖 `GEN_ENABLED` 这一启动项）与 `WELCOME_IMAGE_ENABLED` 也在此列。例外：`PROMPT_DUMP_DIR` 重载即生效，但新目录需要事先存在，否则落盘只记警告。
+  - 校验不通过时**整批拒绝**：`process.env` 回滚、配置保持上一次的值，回复里逐条给出原因（非法数字/布尔、强制回复生效群（默认组或编号组）不在 `BOT_GROUPS` 内、上下文窗口超过 `HISTORY_MAX_MESSAGES`、`BOT_BANNED_USERS` 与管理员重叠等）。`.env` 不存在或读不到时同样拒绝，不会把配置清空成默认值。
   - 真实进程环境变量（systemd `Environment=` 等）优先于 `.env`：这些键改 `.env` 不生效，回复里列为"被进程环境覆盖"。
 - `/封禁 <QQ号>` / `/解封 <QQ号>` —— 维护封禁名单：改写 `.env` 里的 `BOT_BANNED_USERS` 这一行（保留注释与其他行，原子替换）并立即生效；裸 `/封禁` 列出当前名单。被封禁者的消息被**完全忽略**——不进会话历史、不进 decider、不学记忆、不计强制回复、不触发群管理（也就不会花判定 token），@ 机器人也不回。
 - 名单也支持直接手写 `.env`（逗号分隔）：`/重载` 即生效；`/封禁` `/解封` 以 `.env` 的当前内容为基线改写整行，不会覆盖你手写的项（文件里有非法项时拒绝并点名，不静默丢弃）。
@@ -409,6 +410,8 @@ anime.md：
 
 当有新成员加入指定群时，机器人 `@` 该成员并发送一条固定文本，不需要任何指令。它与群管理、聊天流程完全独立：不走 decider / DeepSeek，也不写入会话历史或长期记忆，群范围由自己的 `WELCOME_GROUPS` 决定（与 `MODERATION_GROUPS` 无关）。
 
+开启 `WELCOME_IMAGE_ENABLED` 后，还会在欢迎文本之后**补发一张欢迎图**：先按 `WELCOME_IMAGE_PROMPT` 渲染画面描述（支持 `{name}` 昵称、`{qq}`、`{group}` 群名），再用新成员头像作参考图、经导演 LLM 改写后出图。图片是独立一条消息，不写会话历史、不带 @ 或引用；文本照旧先发。任一步失败都只记日志、**不发兜底文本**：**头像下载失败会直接跳过本次生图**（不画一张与本人无关的图）；昵称/群名查询失败分别退回「新入群用户」/群号；风格配置写错、入队失败、出图失败也都跳过本次图片。欢迎图复用生图的客户端、全局串行队列与风格库。
+
 - 机器人自己被拉进群（入群者就是机器人自己）时不会 `@` 自己、不发言；
 - 受管理员 `/启动` `/停止` 约束：`/停止` 期间跳过（日志会记一条跳过信息）。
 
@@ -417,8 +420,13 @@ anime.md：
 | `WELCOME_ENABLED` | false | 是否启用入群欢迎 |
 | `WELCOME_GROUPS` | 空 | 生效的群号，逗号分隔 |
 | `WELCOME_TEXT` | 空 | 入群欢迎固定文本 |
+| `WELCOME_IMAGE_ENABLED` | false | 欢迎文本后补发一张欢迎图；要求 `WELCOME_ENABLED=true` 且 `GEN_ENABLED=true`，改后需重启 |
+| `WELCOME_IMAGE_PROMPT` | （内置模板） | 画面描述模板，支持 `{name}` / `{qq}` / `{group}`；留空用内置默认 |
+| `WELCOME_IMAGE_STYLE` | | 欢迎图风格名；留空用 `GEN_DEFAULT_STYLE`，再空则用风格库第一个。配了必须存在于风格库，否则启动报错退出 |
+| `WELCOME_IMAGE_AVATAR_URL` | `https://q1.qlogo.cn/g?b=qq&nk={qq}&s=640` | 头像地址模板，必须含 `{qq}`；下载失败则跳过本次生图 |
+| `WELCOME_IMAGE_MIN_INTERVAL_MS` | 0 | 同一群两次欢迎图的最小间隔（毫秒），0=不限；用于防止批量入群打爆生图队列 |
 
-`WELCOME_ENABLED=true` 时，`WELCOME_GROUPS` / `WELCOME_TEXT` 任一为空都会在**启动时报错退出**，避免静默不发。
+`WELCOME_ENABLED=true` 时，`WELCOME_GROUPS` / `WELCOME_TEXT` 任一为空都会在**启动时报错退出**，避免静默不发。`WELCOME_IMAGE_ENABLED=true` 但没有开 `WELCOME_ENABLED` / `GEN_ENABLED`，或头像模板不含 `{qq}`，同样启动报错退出。
 
 ## 定时群发（可选）
 
@@ -495,7 +503,7 @@ src/
 ├── moderation/
 │   └── moderation.ts     群管理：decider 三问（撤回/禁言/回复）
 ├── welcome/
-│   └── welcome.ts        入群欢迎：@ 新成员发固定文本（独立旁路）
+│   └── welcome.ts        入群欢迎：@ 新成员发固定文本，可选补发欢迎图（独立旁路）
 ├── decider/
 │   ├── questions.ts      判定输入/问题的类型与 noul 构造
 │   └── client.ts         通用判定请求（POST state + questions）

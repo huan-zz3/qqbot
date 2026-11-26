@@ -9,9 +9,9 @@
  * - busy：同一会话同一时刻只处理一批；处理结束在 finally 里重新 schedule，天然串行。
  * - learnPending / learnTimer：记忆学习只发生在 bot 实际回复后，范围为触发该次回复的整批消息；
  *   延迟窗（MEMORY_LEARN_DELAY_MS）内多次回复在此累积，到点合并成一次学习。
- * - sinceBot：群会话自上次发言/上次强制以来累计的群消息数。仅 GATE_FORCE_REPLY_GROUPS 内的群计数，
- *   达到 GATE_FORCE_REPLY_MESSAGES 时该群下一批强制回复一次（gate 的 ctx.force）；机器人发言、
- *   强制判定作出、或 /停止 时清零。仅群聊，私聊恒为 0。
+ * - sinceBot：群会话自上次发言/上次强制以来累计的群消息数。仅配置了强制回复的群计数（默认组或
+ *   编号组，见 GATE_FORCE_REPLY_*），达到该群配置的条数时下一批强制回复一次（gate 的 ctx.force）；
+ *   机器人发言、强制判定作出、或 /停止 时清零。仅群聊，私聊恒为 0。
  *
  * 依赖关系：消息渲染来自 napcat/message.js；该不该说话由 gate.decide 判断；说什么由
  * reply.generateReply 生成；表情包/图片/记忆/开关分别是 stickers/images/memory/power，
@@ -24,7 +24,7 @@
  * - 定时器回调统一写作 `void this.xxx()`；async 方法内部自行 catch，避免未处理的 Promise 拒绝。
  * - 群聊只响应 BOT_GROUPS、私聊只响应 BOT_PRIVATE_USERS 白名单；停机时完全不参与。
  */
-import { config, MEDIA_WAIT_MS } from "../config.js";
+import { config, MEDIA_WAIT_MS, type ForceReplyGroup } from "../config.js";
 import { ConfigReloadError, reloadConfig, type ReloadResult } from "../config-reload.js";
 import type { ImageGenClient } from "../gen/client.js";
 import type { StyleBook } from "../gen/styles.js";
@@ -282,7 +282,7 @@ export class ChatRuntime {
     session.history.add(record);
     session.pending.push(record);
     // 累计强制回复：仅对启用名单内的群，累加自上次发言/上次强制以来的群消息。
-    if (this.forceReplyEnabled(groupId)) session.sinceBot += 1;
+    if (this.forceReplyGroup(groupId)) session.sinceBot += 1;
     this.schedule(session);
   }
 
@@ -436,12 +436,13 @@ export class ChatRuntime {
   }
 
   /**
-   * 该群是否属于「累计消息强制回复」的生效范围（GATE_FORCE_REPLY_ENABLED + GATE_FORCE_REPLY_GROUPS）。
-   * 只有这些群会计数，并在达到 GATE_FORCE_REPLY_MESSAGES 时强制回复一次。
+   * 该群的强制回复配置；未启用或群不在名单内返回 undefined。
+   * 每个群可有各自的条数与模式（默认组 + 编号组覆盖），只有这些群会计数并触发强制回复。
    */
-  private forceReplyEnabled(groupId: number | undefined): boolean {
+  private forceReplyGroup(groupId: number | undefined): ForceReplyGroup | undefined {
     const force = config.gate.forceReply;
-    return force.enabled && groupId !== undefined && force.groups.has(groupId);
+    if (!force.enabled || groupId === undefined) return undefined;
+    return force.groups.get(groupId);
   }
 
   /**
@@ -595,11 +596,11 @@ export class ChatRuntime {
       logger.debug(
         `[context] ${session.key} decider=${deciderRecords.length}(extra=${deciderRecords.length - deciderShared.length},botFill=${countBot(deciderRecords) - countBot(deciderShared)}) model=${records.length}(extra=${records.length - shared.length},botFill=${countBot(records) - countBot(shared)}) shared=${shared.length} speakers=${speakers.length}`,
       );
-      // 累计强制回复：本群累计未回复消息达到条数时，本批判定强制回复一次。
-      const forceThreshold = config.gate.forceReply.messages;
+      // 累计强制回复：本群累计未回复消息达到该群配置的条数时，本批判定强制回复一次（含模式）。
+      const forceGroup = this.forceReplyGroup(session.target.groupId);
       const force =
-        this.forceReplyEnabled(session.target.groupId) && session.sinceBot >= forceThreshold
-          ? { count: session.sinceBot, threshold: forceThreshold }
+        forceGroup && session.sinceBot >= forceGroup.messages
+          ? { count: session.sinceBot, threshold: forceGroup.messages, mode: forceGroup.mode }
           : undefined;
       const decision = await decide(
         {
@@ -619,7 +620,7 @@ export class ChatRuntime {
       if (force) session.sinceBot = 0;
       // 每次判断都记日志：决定与来源、分数、消息摘要，便于调阈值。
       logger.info(`[gate] ${session.key} ${formatDecision(decision)} :: ${summarize(pending)}`);
-      if (decision.reply) await this.reply(session, records, pendingSet, decision.search);
+      if (decision.reply) await this.reply(session, records, pendingSet, decision.search, force?.mode === "image");
     } catch (error) {
       logger.error(`[chat] ${session.key} 处理失败:`, (error as Error).message);
     } finally {
@@ -634,20 +635,25 @@ export class ChatRuntime {
    * @param records 给模型看的聊天记录（含本批）。
    * @param pending 本批新消息（records 的子集），提示词里用 ★ 标记。
    * @param withSearch gate 是否建议挂搜索；真正挂载前还会确认 MCP 搜索当前可用。
+   * @param forcedImage 本轮是强制生图（image 模式）：保留联网搜索与生图工具，不挂 opencode/客户端、
+   *   不做压缩包物料化，并要求模型只画图不写正文；没有产出图片时本轮保持静默。
    */
   private async reply(
     session: Session,
     records: ChatRecord[],
     pending: Set<ChatRecord>,
     withSearch: boolean,
+    forcedImage: boolean,
   ): Promise<void> {
     // gate 建议搜索且 MCP 搜索当前可用时，才把工具挂给模型；OpenCode 组件存在即挂载。
+    // 强制生图轮不挂 opencode/客户端、不做物料化，但保留联网搜索。
     const usableSearch = withSearch && this.deps.search?.usable();
     if (withSearch && this.deps.search && !usableSearch) logger.debug(`[search] ${session.key} MCP 搜索不可用，跳过挂载`);
     const search = usableSearch ? this.deps.search : undefined;
     // 压缩包物料化：本批发言人最近发来的 zip/rar（新→旧、去重、限 maxFiles），有就提前下载解压。
-    const archives = this.deps.materials ? this.collectArchives(session, records, pending) : [];
-    if (this.deps.materials && archives.length === 0) logger.debug(`[archive] ${session.key} 本批无压缩包`);
+    // 强制生图轮不收集压缩包（本轮只需要画图，物料化没有意义）。
+    const archives = !forcedImage && this.deps.materials ? this.collectArchives(session, records, pending) : [];
+    if (!forcedImage && this.deps.materials && archives.length === 0) logger.debug(`[archive] ${session.key} 本批无压缩包`);
     const materials =
       archives.length > 0 ? await this.deps.materials!.materialize(archives) : { text: "", dirs: [] };
     // 配了提示文本时，opencode 开始执行前先发一条；未配置则不传回调，行为与原来一致。
@@ -672,7 +678,8 @@ export class ChatRuntime {
           client: imageGen.client,
           styles: imageGen.styles,
           refs,
-          notice: (ahead) => this.sendImageNotice(session, ahead),
+          // 强制生图轮不发「开始画图」通知（本轮本身就是画图，不需要额外提示）。
+          notice: forcedImage ? undefined : (ahead) => this.sendImageNotice(session, ahead),
           onGenerated: (picture) => pictures.push(picture),
         });
       } catch (error) {
@@ -694,33 +701,39 @@ export class ChatRuntime {
           stickers: this.deps.stickers?.list() ?? [],
           memories: this.deps.memory?.describe(records) ?? [],
           now: Date.now(),
-          filesEnabled: this.deps.materials !== undefined,
+          filesEnabled: !forcedImage && this.deps.materials !== undefined,
           materials: materials.text || undefined,
           references: buildReferenceSection(refs),
+          // 强制生图轮追加指令（要求只画图、不写正文）；普通轮为 undefined。
+          extraInstructions: forcedImage ? config.gate.forceReply.imagePrompt : undefined,
         },
         {
           search,
-          opencode: this.deps.opencode
-            ? {
-                agent: this.deps.opencode,
-                key: session.key,
-                dirs: materials.dirs,
-                client: agentClient,
-                onResult: (text) => notes.push(text),
-              }
-            : undefined,
-          sendClient: agentClient
-            ? {
-                fileName: agentClient.fileName(),
-                // 发到当前会话：群聊与私聊用同一个 target，NapCat 侧按 target 选上传接口。
-                send: async () => {
-                  await this.deps.client.sendFile(session.target, agentClient.fileUrl(), agentClient.fileName());
-                  return `客户端压缩包 ${agentClient.fileName()} 已发送成功，已发到当前会话。等对方解压运行、把窗口里显示的 8 位配对码发来，再把这个码作为 opencode 的 client 参数去查看那台机器。`;
-                },
-              }
-            : undefined,
+          // 强制生图轮不挂 opencode / 客户端分发，不传物料化目录。
+          opencode:
+            !forcedImage && this.deps.opencode
+              ? {
+                  agent: this.deps.opencode,
+                  key: session.key,
+                  dirs: materials.dirs,
+                  client: agentClient,
+                  onResult: (text) => notes.push(text),
+                }
+              : undefined,
+          sendClient:
+            !forcedImage && agentClient
+              ? {
+                  fileName: agentClient.fileName(),
+                  // 发到当前会话：群聊与私聊用同一个 target，NapCat 侧按 target 选上传接口。
+                  send: async () => {
+                    await this.deps.client.sendFile(session.target, agentClient.fileUrl(), agentClient.fileName());
+                    return `客户端压缩包 ${agentClient.fileName()} 已发送成功，已发到当前会话。等对方解压运行、把窗口里显示的 8 位配对码发来，再把这个码作为 opencode 的 client 参数去查看那台机器。`;
+                  },
+                }
+              : undefined,
           imageGen: imageTool,
-          onOpencodeStart,
+          // 强制生图轮不挂 opencode，回调不会被消费：不传，避免误导。
+          onOpencodeStart: forcedImage ? undefined : onOpencodeStart,
         },
       );
     } catch (error) {
@@ -732,6 +745,12 @@ export class ChatRuntime {
         );
       }
       throw error;
+    }
+    // 强制生图轮必须以「真的画出一张图」为产出：失败/队列满/模型没调用时本轮保持静默，
+    // 不发任何兜底文本（否则会把「画图失败」当成一次正常文字回复发出去）。
+    if (forcedImage && pictures.length === 0) {
+      logger.warn(`[gen] ${session.key} 强制生图没有产出图片（失败/队列满/模型未调用），本轮保持静默`);
+      return;
     }
     // 机器人最近发过的文本，用来检查是否在复读同一个结尾。
     const recentBot = records.filter((record) => record.fromBot).map((record) => record.text);

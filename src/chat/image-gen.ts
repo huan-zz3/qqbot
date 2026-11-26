@@ -81,8 +81,9 @@ export type ImageGenToolDeps = {
   };
   styles: { names(): string[]; list(): StyleInfo[]; read(name: string): string };
   refs: Reference[];
-  /** 生图开始时先发的一条通知（带它前面的排队张数）；实现方自己处理失败、不得抛出。 */
-  notice: (ahead: number) => Promise<void>;
+  /** 生图开始时先发的一条通知（带它前面的排队张数）；实现方自己处理失败、不得抛出。
+   * 可不传：强制生图轮不需要「开始画图」的通知。 */
+  notice?: (ahead: number) => Promise<void>;
   onGenerated: (picture: GeneratedPicture) => void;
   /** 参考图下载；缺省走 downloadImage(url, config.images.maxBytes)。 */
   download?: (url: string) => Promise<{ bytes: Buffer; mime: string }>;
@@ -173,7 +174,8 @@ export function imageGenTool(deps: ImageGenToolDeps): Tool {
         return failText((error as Error).message);
       }
       // 通知由实现方保证不抛（同 opencode onStart 的契约）：带上它前面还有几张（0 = 没在排队）。
-      await deps.notice(deps.client.ahead(ticket));
+      // 未传通知（如强制生图轮）时跳过，不报错。
+      if (deps.notice) await deps.notice(deps.client.ahead(ticket));
       // 参考图下载：动图不支持（生图端点收不了多帧）；失败释放名额。
       let reference: { bytes: Buffer; mime: string } | undefined;
       if (ref) {

@@ -41,6 +41,7 @@ export type ReplyContext = {
   filesEnabled?: boolean; // 是否启用了压缩包能力（影响 opencode 提示词里是否说明压缩包）
   materials?: string; // 本批压缩包解压清单（目录 + 文件清单 + 护栏）；空则不注入该段
   references?: string; // 本批可作参考图的图片清单（image-gen.ts buildReferenceSection 产物）；空则不注入该段
+  extraInstructions?: string; // 本轮追加指令（如强制生图要求只画图）；空则不注入
 };
 
 /** 一条待发送的回复片段：普通文字、某编号的收藏表情包、要合成语音的文本，或一张生成的图片。 */
@@ -141,6 +142,8 @@ export function buildSystemPrompt(ctx: ReplyContext, toolNames: string[], search
     // 语气词标签只在后端支持时给出，否则模型可能写出无效标签。
     if (supportsTags()) lines.push(`可以在语音文本里写语气词标签：${VOICE_TAG_LIST}`);
   }
+  // 本轮追加指令放在机制句之前：机制句必须始终在最后（见下方注释）。
+  if (ctx.extraInstructions) lines.push("", ctx.extraInstructions);
   // 机制句放最后：人设与记忆会把中段说明稀释掉，长文本请求下模型容易直接开始写正文。
   // 只陈述机制（不是行为规则）：不调用时走纯文本兜底（不带表情包），不能写成「不会被发送」
   // ——generateReply 的兜底路径会照样发送正文并写入历史。
