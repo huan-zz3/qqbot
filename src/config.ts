@@ -171,6 +171,9 @@ const DEFAULT_FORCE_IMAGE_PROMPT =
 /** WELCOME_IMAGE_PROMPT 未配置时的欢迎图画面描述模板（{name}/{qq}/{group} 会被替换）。 */
 const DEFAULT_WELCOME_IMAGE_PROMPT = "为刚加入群聊的新成员 {name}（QQ {qq}）画一张欢迎图，群名：{group}";
 
+/** WELCOME_IMAGE_TEXT 未配置时，与欢迎图同一条消息发出的配文；原样发送，不替换任何占位符。 */
+const DEFAULT_WELCOME_IMAGE_TEXT = "欢迎宝入群，这是为您定制的生图喔";
+
 /**
  * 构建整份配置。入口清空 issues / usedKeys（即 configBuildMeta 只反映最近一次 build）。
  * 所有默认值、人设文件内容都在函数体内读取，`/重载` 才能读到新值。
@@ -640,6 +643,9 @@ export function buildConfig() {
         avatarUrl: str("WELCOME_IMAGE_AVATAR_URL", "https://q1.qlogo.cn/g?b=qq&nk={qq}&s=640"),
         // 同群两次欢迎图的最小间隔（毫秒）；0 表示不限。防入群刷屏时并发打爆生图队列。
         minIntervalMs: num("WELCOME_IMAGE_MIN_INTERVAL_MS", 0),
+        // 与欢迎图同一条消息发出的配文（原生 @ 新成员后跟这句）；不替换占位符，按配置热生效。
+        // trim 后为空表示不配文（消息只剩 @ + 图，仍带 @）。
+        text: str("WELCOME_IMAGE_TEXT", DEFAULT_WELCOME_IMAGE_TEXT),
       },
     },
     // 定时执行本地 shell 命令（多条）：每条自带 cron（时区固定 Asia/Shanghai），到点在本机执行，只写日志。

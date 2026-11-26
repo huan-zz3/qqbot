@@ -6,6 +6,7 @@
  * 受 /启动 /停止 约束；发送失败只记 warn，不重试、不向上抛。
  *
  * 欢迎图（WELCOME_IMAGE_ENABLED）复用 GEN 的生图客户端 / 风格库 / 导演：文本先发，图后补。
+ * 图不单独成消息：生图成功后与「原生 @ 新成员 + WELCOME_IMAGE_TEXT 配文」合并成一条发送。
  * 只有文本发送成功后才尝试生图；任一步失败都只 warn 并放弃本次图片（群里不补发任何兜底文本）。
  *
  * 约束/坑：
@@ -210,14 +211,19 @@ export class Welcome {
       return;
     }
 
-    // 发送：失败只 warn，不发兜底文本、不 @、不写历史。
+    // 发送：与原生 @ + 配文合并成一条消息；失败只 warn，不补文本、不写历史。
+    // 配文 trim 后为空则只发 @ + 图（仍带 @，不拼空格段）；非空时发送原始值（保留首尾空白）。
+    const caption = image.text.trim();
+    const segments: Segment[] = [{ type: "at", data: { qq: String(event.user_id) } }];
+    if (caption) segments.push(textSegment(" "), textSegment(image.text));
+    segments.push({ type: "image", data: { file: `base64://${picture.bytes.toString("base64")}` } });
     try {
-      await this.deps.client.sendMessage({ groupId }, [
-        { type: "image", data: { file: `base64://${picture.bytes.toString("base64")}` } },
-      ]);
-      logger.info(`[welcome] 群 ${groupId} 已给新成员 ${event.user_id} 发送欢迎图（风格 ${styleName}）`);
+      await this.deps.client.sendMessage({ groupId }, segments);
+      logger.info(
+        `[welcome] 群 ${groupId} 已给新成员 ${event.user_id} 发送欢迎图（风格 ${styleName}，${caption ? "带配文" : "无配文"}）`,
+      );
     } catch (error) {
-      logger.warn(`[welcome] 群 ${groupId} 欢迎图发送失败: ${(error as Error).message}`);
+      logger.warn(`[welcome] 群 ${groupId} 欢迎图发送失败（${caption ? "带配文" : "无配文"}）: ${(error as Error).message}`);
     }
   }
 }

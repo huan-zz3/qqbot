@@ -1,8 +1,9 @@
 /**
  * welcome-image.test.ts —— 入群欢迎图（src/welcome/welcome.ts 的图片分支）。
  *
- * 覆盖：文本先发、图后发且 payload 是 base64:// 图片段；模板占位符替换；头像下载失败只发文本、
- * 不发兜底文本；文本发送失败就不再补图；导演失败回退中文直拼仍出图；限流内同群第二条事件不发图。
+ * 覆盖：文本先发、图与「原生 @ + 配文」合并成一条且 payload 是 base64:// 图片段；配文 trim 后为空则只发 @ + 图；
+ * 模板占位符替换；头像下载失败只发文本、不发兜底文本；文本发送失败就不再补图；导演失败回退中文直拼仍出图；
+ * 限流内同群第二条事件不发图。
  *
  * 注意：config.ts 在 import 时读取 process.env，必须先设置再动态 import。
  * 用注入的 fake download/director/imageGen 替代真实网络与生图后端。
@@ -22,11 +23,13 @@ process.env.GEN_ENABLED = "true";
 // 配了导演端点，shouldSkipDirector(true) 返回 false，才能走到注入的导演桩。
 process.env.GEN_DIRECTOR_BASE_URL = "http://127.0.0.1:1";
 process.env.WELCOME_IMAGE_PROMPT = "欢迎 {name}（QQ {qq}）加入 {group}";
+process.env.WELCOME_IMAGE_TEXT = "欢迎宝入群，这是为您定制的生图喔";
 process.env.WELCOME_IMAGE_AVATAR_URL = "https://example.test/avatar?qq={qq}";
 // 限流大间隔：同群第二个事件在测试时间窗内必然被挡，用于验证限流。
 process.env.WELCOME_IMAGE_MIN_INTERVAL_MS = "60000";
 
 const { Welcome } = await import("../src/welcome/welcome.js");
+const { config } = await import("../src/config.js");
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -106,9 +109,11 @@ function setup(
   return { welcome, sent, generated, directed, actions };
 }
 
-const imageMessage = (file: string) => [{ type: "image", data: { file } }];
+const imageSeg = (file: string) => ({ type: "image", data: { file } });
+const atSeg = (qq: string) => ({ type: "at", data: { qq } });
+const textSeg = (text: string) => ({ type: "text", data: { text } });
 
-test("the text is sent first, then the image with a base64 payload and a rendered template", async () => {
+test("the text is sent first, then the image merged with @ and the caption", async () => {
   const { welcome, sent, generated, directed } = setup();
   welcome.handle(groupIncrease(7));
   await wait(100);
@@ -117,9 +122,14 @@ test("the text is sent first, then the image with a base64 payload and a rendere
   // 文本先发：@ 新成员 + 空格 + 固定文本。
   assert.deepEqual(sent[0]!.target, { groupId: 500 });
   assert.equal((sent[0]!.message[0] as { type: string }).type, "at");
-  // 图后发：base64:// 图片段，目标仍是该群。
+  // 图后发：与原生 @ + 配文合并为一条，图段是 base64://。
   assert.deepEqual(sent[1]!.target, { groupId: 500 });
-  assert.deepEqual(sent[1]!.message, imageMessage(`base64://${Buffer.from("IMG").toString("base64")}`));
+  assert.deepEqual(sent[1]!.message, [
+    atSeg("7"),
+    textSeg(" "),
+    textSeg("欢迎宝入群，这是为您定制的生图喔"),
+    imageSeg(`base64://${Buffer.from("IMG").toString("base64")}`),
+  ]);
 
   // 模板占位符全部替换。
   assert.equal(directed.length, 1);
@@ -129,6 +139,25 @@ test("the text is sent first, then the image with a base64 payload and a rendere
   // 传给 generate 的是导演输出，参考图是头像。
   assert.equal(generated[0]!.prompt, "directed english prompt");
   assert.equal(generated[0]!.reference!.bytes.toString(), "AVATAR");
+});
+
+test("an empty caption sends only @ and the image (still mentioning the new member)", async () => {
+  const original = config.welcome.image.text;
+  config.welcome.image.text = "";
+  try {
+    const { welcome, sent } = setup();
+    welcome.handle(groupIncrease(7));
+    await wait(100);
+
+    assert.equal(sent.length, 2);
+    // 配文 trim 后为空：只发 @ + 图，不拼空格段。
+    assert.deepEqual(sent[1]!.message, [
+      atSeg("7"),
+      imageSeg(`base64://${Buffer.from("IMG").toString("base64")}`),
+    ]);
+  } finally {
+    config.welcome.image.text = original;
+  }
 });
 
 test("an avatar download failure sends only the text (no image, no fallback text)", async () => {
@@ -173,6 +202,6 @@ test("a second event within the rate limit sends text but no image", async () =>
   // 第二条事件只发了文本。
   assert.equal(sent.length, 3);
   assert.equal((sent[2]!.message[0] as { type: string }).type, "at");
-  const images = sent.filter((item) => (item.message[0] as { type: string }).type === "image");
+  const images = sent.filter((item) => item.message.some((seg) => (seg as { type: string }).type === "image"));
   assert.equal(images.length, 1);
 });
