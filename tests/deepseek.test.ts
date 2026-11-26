@@ -375,6 +375,72 @@ test("ignores a terminal call that shares a round with executable tools", async 
 });
 
 /**
+ * 方案 A 真实语义（generate_image 与终局同轮）：第一轮 assistant 同时返回
+ * generate_image 与 send_reply 的 tool_calls。
+ * - generate_image 先真正执行（handler 恰好调用一次），终局调用被忽略并回填「本轮未采用」；
+ * - 循环继续，第二轮 assistant 只返回 send_reply，终局参数取自该轮（text=好的）；
+ * - image 组一轮封顶，第二轮请求只剩常驻的 send_reply。
+ */
+test("defers send_reply when generate_image shares its round, then adopts the next terminal call", async () => {
+  const log: string[] = [];
+  // 生图工具：记录被调用次数，返回 image-gen.ts handler 约定的成功文案。
+  const genImageTool = {
+    definition: {
+      type: "function" as const,
+      function: { name: "generate_image", description: "画图", parameters: { type: "object", properties: {} } },
+    },
+    handler: async () => {
+      log.push("generate_image");
+      return "图片已生成（风格：pixel），会随你下一次 send_reply 的文字一起发出。";
+    },
+  };
+  const bodies = mockFetch([
+    {
+      choices: [
+        {
+          message: {
+            content: "",
+            tool_calls: [
+              { id: "g1", type: "function", function: { name: "generate_image", arguments: '{"prompt":"一只猫","style":"pixel"}' } },
+              { id: "t1", type: "function", function: { name: "send_reply", arguments: '{"text":"太早"}' } },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      choices: [
+        {
+          message: {
+            content: "",
+            tool_calls: [{ id: "t2", type: "function", function: { name: "send_reply", arguments: '{"text":"好的"}' } }],
+          },
+        },
+      ],
+    },
+  ]);
+  const result = await chatWithTools(
+    [{ role: "user", content: "画一只猫" }],
+    [groupOf([genImageTool], 1, "image")],
+    terminalTool(),
+  );
+  // generate_image 只在第一轮执行一次。
+  assert.equal(log.length, 1);
+  // 循环继续：第二次请求才采用单独的终局调用。
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(result.terminalArgs, { text: "好的" });
+  // 第一轮回填：generate_image 有真实结果，被忽略的终局是「本轮未采用」合成内容。
+  const second = bodies[1]!.messages;
+  assert.equal(
+    second.find((m) => m.role === "tool" && m.tool_call_id === "g1").content,
+    "图片已生成（风格：pixel），会随你下一次 send_reply 的文字一起发出。",
+  );
+  assert.match(second.find((m) => m.role === "tool" && m.tool_call_id === "t1").content, /本轮未采用/);
+  // image 组一轮封顶：第二轮只剩常驻的 send_reply。
+  assert.deepEqual(toolNames(bodies[1]!), ["send_reply"]);
+});
+
+/**
  * 全部组额度用尽后，终局工具仍挂在请求体里，收尾提示也点名终局工具。
  */
 test("keeps the terminal tool offered after all groups are exhausted", async () => {

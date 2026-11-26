@@ -140,6 +140,12 @@ export function buildConfig() {
   // FILES_READ_PROMPT 未配置时，给模型「怎么读解压目录」的说明（仅在挂了 opencode 工具时追加）。
   const DEFAULT_FILES_READ_PROMPT = "需要查看压缩包里的内容时，可调用 opencode 读取清单里给出的解压目录。";
 
+  // GEN_PROMPT 未配置时给模型的生图工具说明；只交代事实，不诱导使用。
+  const DEFAULT_GEN_PROMPT = "你可以调用 generate_image 画图。参数：style（风格名，取值见本工具的 style 枚举）、prompt（完整的中文画面描述）、reference（可选，上下文里有参考图时传编号，取值来自提示词里的图片清单）。生成的图片会随你下一次 send_reply 的文字一起发出；同一次回复最多生成一张。";
+
+  // GEN_DIRECTOR_PROMPT 未配置时的导演 LLM 系统提示词：只做风格注入与英文化。
+  const DEFAULT_DIRECTOR_PROMPT = "你是绘图提示词的改写器。输入包含一份风格要求和一段中文画面描述（可能附一张参考图）。把它们合并成一段英文绘图提示词：保留画面主体、构图、动作与关键细节，并落实风格要求。只输出这一段英文提示词，不要解释、不要引号、不要 Markdown、不要中文。";
+
   // AGENT_CLIENT_PROMPT 未配置时，给模型的「远程排查客户端」说明（仅在 send_client 工具挂载时注入）。
   const DEFAULT_AGENT_CLIENT_PROMPT =
     "群友问日志怎么发、或需要在一台你看不到的机器上排查时，可以让他运行远程排查客户端。用 send_client 把压缩包发到当前会话后，告诉他：解压后双击运行；Windows 提示「已保护你的电脑」时点「更多信息」→「仍要运行」；把窗口里显示的 8 位配对码发回来。拿到码后把它作为 opencode 的 client 参数，就能在那台机器上读文件、执行 PowerShell；客户端窗口会逐条显示执行内容。需要多条命令或多个文件时，用 run_batch 一次发出去（最多 16 条），比逐条调用省往返。";
@@ -427,6 +433,55 @@ export function buildConfig() {
       enabled: bool("IMAGES_ENABLED", true),
       // 超过这个大小的图片不下载。
       maxBytes: num("IMAGES_MAX_BYTES", 8 * 1024 * 1024),
+    },
+    // 文生图（OpenAI 兼容 /images/generations 与 /images/edits）：模型调用 generate_image 后，
+    // 由导演 LLM 把中文描述合并风格改写成英文提示词再出图。启用时必填项与形状校验见
+    // config-validate.ts；除 GEN_ENABLED 与 GEN_STYLE_DIR（启动期固定）外全部调用时现读（热生效）。
+    gen: {
+      // 总开关：开启时回复模型获得生图工具；改后需重启（RESTART_ONLY_KEYS）。
+      enabled: bool("GEN_ENABLED", false),
+      // 生图服务端点（OpenAI 兼容，末尾不带 /images/...）。
+      apiBaseUrl: str("GEN_API_BASE_URL"),
+      // 可空；空则不发 Authorization。
+      apiKey: str("GEN_API_KEY"),
+      // 可空；空则不发送 model 字段。
+      model: str("GEN_MODEL"),
+      // 出图尺寸（如 1024x1024）；必须非空且不含空白。
+      size: str("GEN_SIZE", "1024x1024"),
+      // 出图格式（png/jpeg/webp）；必须非空且不含空白。
+      outputFormat: str("GEN_OUTPUT_FORMAT", "png"),
+      // 空=不发送该字段。
+      outputCompression: str("GEN_OUTPUT_COMPRESSION"),
+      // 单次生图请求超时（毫秒）；只包 fetch，不包排队等待。
+      timeoutMs: num("GEN_TIMEOUT_MS", 120000),
+      // 单张出图字节上限，超出判失败。
+      maxBytes: num("GEN_MAX_BYTES", 8 * 1024 * 1024),
+      // 风格库目录（每风格一份说明文本）。
+      styleDir: str("GEN_STYLE_DIR", "data/image-styles"),
+      // 用户没有明确指定风格时提示模型使用的默认风格名（不强制 style 必填，但必须在风格目录里）。
+      defaultStyle: str("GEN_DEFAULT_STYLE"),
+      // 出图进度单条通知的截断上限（字符）。
+      noteMaxChars: num("GEN_NOTE_MAX_CHARS", 200),
+      // 全局同时排队（已 reserve 未完成）的生图上限，满了直接报「队列已满」。
+      queueMax: num("GEN_QUEUE_MAX", 3),
+      // 生图开始时先发的一条提示文本；留空则不发。
+      notice: str("GEN_NOTICE_TEXT"),
+      // 出图后发送图片失败的兜底文本。
+      sendFailText: str("GEN_SEND_FAIL_TEXT", "图片发送失败"),
+      // 给模型的生图工具说明；留空用内置默认。
+      prompt: str("GEN_PROMPT", DEFAULT_GEN_PROMPT),
+      // 导演 LLM：把中文画面描述与风格合并改写成英文提示词。
+      director: {
+        // 空则回退 DEEPSEEK_BASE_URL。
+        baseUrl: str("GEN_DIRECTOR_BASE_URL"),
+        // 空则回退 DEEPSEEK_API_KEY。
+        apiKey: str("GEN_DIRECTOR_API_KEY"),
+        // 导演模型名；启用生图时必填。
+        model: str("GEN_DIRECTOR_MODEL"),
+        timeoutMs: num("GEN_DIRECTOR_TIMEOUT_MS", 60000),
+        maxTokens: num("GEN_DIRECTOR_MAX_TOKENS", 1024),
+        prompt: str("GEN_DIRECTOR_PROMPT", DEFAULT_DIRECTOR_PROMPT),
+      },
     },
     // 长期记忆（按 QQ 号，群/私聊分开）。学习只发生在 bot 实际回复后，范围为该次回复的触发批。
     memory: {

@@ -26,6 +26,9 @@
  */
 import { config, MEDIA_WAIT_MS } from "../config.js";
 import { ConfigReloadError, reloadConfig, type ReloadResult } from "../config-reload.js";
+import type { ImageGenClient } from "../gen/client.js";
+import type { StyleBook } from "../gen/styles.js";
+import type { Tool } from "../llm/deepseek.js";
 import { logger } from "../logger.js";
 import { synthesizeSpeech } from "../llm/tts.js";
 import type { ModerationHandoff } from "../moderation/handoff.js";
@@ -50,11 +53,12 @@ import { banUser, bannedIds, formatBanList, parseBanCommand, unbanUser, type Ban
 import { decide, isDirect, type GateDecision, type Decider } from "./gate.js";
 import type { FileRef } from "./files.js";
 import { SessionHistory, formatLine, type ChatRecord, type Quote, type Scope } from "./history.js";
+import { buildReferenceSection, collectReferences, imageGenTool, type GeneratedPicture } from "./image-gen.js";
 import type { ImageDescriber } from "./images.js";
 import type { Materials } from "./materials.js";
 import type { MemoryStore } from "./memory.js";
 import type { PowerSwitch } from "./power.js";
-import { dropRepeatedEndings, generateReply, planSends, type ReplyPart } from "./reply.js";
+import { dropRepeatedEndings, generateReply, insertImages, planSends, type ReplyPart } from "./reply.js";
 import type { StickerStore } from "./stickers.js";
 import { planVoicePieces } from "./voice.js";
 
@@ -95,6 +99,7 @@ export type RuntimeDeps = {
   power?: PowerSwitch | undefined; // 管理员 /启动 /停止 开关
   // 群管理处理过的消息信号；一批里若有命中者则跳过整批 AI 回复。群管理未启用该项时为 undefined。
   handoff?: ModerationHandoff | undefined;
+  imageGen?: { client: ImageGenClient; styles: StyleBook }; // 生图后端与风格库；缺省则不挂 generate_image
 };
 
 // 管理员私聊指令 → 目标开关状态。
@@ -228,6 +233,10 @@ export class ChatRuntime {
     const replyTo = replyTargetId(segments);
     const names = [config.bot.name, ...config.bot.aliases];
     const mentions = atTargets(segments, selfId);
+    // 图片/表情包段只保留有 url 的（mface 与仅本地 file 的段无法下载，不进参考图表）。
+    const media = segments
+      .filter((seg) => seg.type === "image" && typeof seg.data.url === "string" && seg.data.url.length > 0)
+      .map((seg) => ({ url: String(seg.data.url), sticker: isSticker(seg) }));
     const record: ChatRecord = {
       messageId: event.message_id,
       userId: event.user_id,
@@ -240,6 +249,7 @@ export class ChatRuntime {
       mentionsBot: names.some((name) => name && text.includes(name)), // 正文是否点名（名字或别名）
       mentions, // 本条 @ 的其他用户（不含机器人自己）
       files, // 本条携带的文件（无则 undefined）
+      ...(media.length > 0 ? { media } : {}), // 可作生图参考图的图片段（无则缺省）
     };
 
     // 引用消息优先在本地历史里找，找不到再从 NapCat 异步拉取。
@@ -249,13 +259,13 @@ export class ChatRuntime {
     // 先用已知群名片填一遍 @ 名字；解析不到的等 lookupMember 完成后回填。
     record.mentionNames = nameMentions();
 
-    const media = segments.filter((seg) => seg.type === "image" || seg.type === "mface");
+    const visionMedia = segments.filter((seg) => seg.type === "image" || seg.type === "mface");
     const unknownNames = groupId === undefined ? [] : mentions.filter((userId) => atName(userId) === undefined);
     const fetchQuote = replyTo !== undefined && !known;
-    if (media.length > 0 || unknownNames.length > 0 || fetchQuote) {
+    if (visionMedia.length > 0 || unknownNames.length > 0 || fetchQuote) {
       // 有异步补全需求时挂上 ready：识图 + 拉引用 + 查群名片并发执行，判断前会等待它（带上限）。
       record.ready = Promise.all([
-        this.describeMedia(media),
+        this.describeMedia(visionMedia),
         fetchQuote
           ? this.fetchQuote(replyTo!, selfId, atName).then((found) => {
               record.quote = found;
@@ -619,7 +629,8 @@ export class ChatRuntime {
   }
 
   /**
-   * 生成并发送回复：拼上下文 → deepseek 生成 → 去掉重复结尾 → 分条发送或合并转发 → 安排记忆整理。
+   * 生成并发送回复：拼上下文 → deepseek 生成（可带生图工具，图片插入片段序列）→ 去掉重复结尾
+   * → 分条发送或合并转发 → 安排记忆整理。
    * @param records 给模型看的聊天记录（含本批）。
    * @param pending 本批新消息（records 的子集），提示词里用 ★ 标记。
    * @param withSearch gate 是否建议挂搜索；真正挂载前还会确认 MCP 搜索当前可用。
@@ -649,48 +660,90 @@ export class ChatRuntime {
     const target = list.findLast((record) => record.atBot || record.replyToBot) ?? list.at(-1)!;
     // 本轮成功的 opencode 结论，按完成顺序收集，生成结束后挂到 target。
     const notes: string[] = [];
-    const generated = await generateReply(
-      {
-        scope: session.scope,
-        sessionLabel: session.label,
-        botName: config.bot.name,
-        personaIdentity: config.bot.personaIdentity,
-        personaRules: config.bot.personaRules,
-        records,
-        pending,
-        stickers: this.deps.stickers?.list() ?? [],
-        memories: this.deps.memory?.describe(records) ?? [],
-        now: Date.now(),
-        filesEnabled: this.deps.materials !== undefined,
-        materials: materials.text || undefined,
-      },
-      {
-        search,
-        opencode: this.deps.opencode
-          ? {
-              agent: this.deps.opencode,
-              key: session.key,
-              dirs: materials.dirs,
-              client: agentClient,
-              onResult: (text) => notes.push(text),
-            }
-          : undefined,
-        sendClient: agentClient
-          ? {
-              fileName: agentClient.fileName(),
-              // 发到当前会话：群聊与私聊用同一个 target，NapCat 侧按 target 选上传接口。
-              send: async () => {
-                await this.deps.client.sendFile(session.target, agentClient.fileUrl(), agentClient.fileName());
-                return `客户端压缩包 ${agentClient.fileName()} 已发送成功，已发到当前会话。等对方解压运行、把窗口里显示的 8 位配对码发来，再把这个码作为 opencode 的 client 参数去查看那台机器。`;
-              },
-            }
-          : undefined,
-        onOpencodeStart,
-      },
-    );
+    // 生图后端与风格库：参考图取自模型可见上下文 records（上一批的图也认，见 image-gen.ts）；
+    // 工具每批重建（清单、通知与回调都只属于本批）。
+    const imageGen = this.deps.imageGen;
+    const refs = imageGen ? collectReferences(records) : [];
+    const pictures: GeneratedPicture[] = [];
+    let imageTool: Tool | undefined;
+    if (imageGen) {
+      try {
+        imageTool = imageGenTool({
+          client: imageGen.client,
+          styles: imageGen.styles,
+          refs,
+          notice: (ahead) => this.sendImageNotice(session, ahead),
+          onGenerated: (picture) => pictures.push(picture),
+        });
+      } catch (error) {
+        // 风格目录运行期损坏时降级为本次不挂生图，不让整条回复失败。
+        logger.warn(`[gen] ${session.key} 构造生图工具失败，本次不挂生图：`, (error as Error).message);
+      }
+    }
+    let generated: ReplyPart[];
+    try {
+      generated = await generateReply(
+        {
+          scope: session.scope,
+          sessionLabel: session.label,
+          botName: config.bot.name,
+          personaIdentity: config.bot.personaIdentity,
+          personaRules: config.bot.personaRules,
+          records,
+          pending,
+          stickers: this.deps.stickers?.list() ?? [],
+          memories: this.deps.memory?.describe(records) ?? [],
+          now: Date.now(),
+          filesEnabled: this.deps.materials !== undefined,
+          materials: materials.text || undefined,
+          references: buildReferenceSection(refs),
+        },
+        {
+          search,
+          opencode: this.deps.opencode
+            ? {
+                agent: this.deps.opencode,
+                key: session.key,
+                dirs: materials.dirs,
+                client: agentClient,
+                onResult: (text) => notes.push(text),
+              }
+            : undefined,
+          sendClient: agentClient
+            ? {
+                fileName: agentClient.fileName(),
+                // 发到当前会话：群聊与私聊用同一个 target，NapCat 侧按 target 选上传接口。
+                send: async () => {
+                  await this.deps.client.sendFile(session.target, agentClient.fileUrl(), agentClient.fileName());
+                  return `客户端压缩包 ${agentClient.fileName()} 已发送成功，已发到当前会话。等对方解压运行、把窗口里显示的 8 位配对码发来，再把这个码作为 opencode 的 client 参数去查看那台机器。`;
+                },
+              }
+            : undefined,
+          imageGen: imageTool,
+          onOpencodeStart,
+        },
+      );
+    } catch (error) {
+      // 不吞异常（交 process 记「处理失败」）；已生成的图片无处可发，留 warn 存档再丢弃。
+      if (pictures.length > 0) {
+        logger.warn(
+          `[gen] ${session.key} 回复生成失败，丢弃已生成的 ${pictures.length} 张图片：` +
+            pictures.map((picture) => picture.prompt.slice(0, 60)).join(" | "),
+        );
+      }
+      throw error;
+    }
     // 机器人最近发过的文本，用来检查是否在复读同一个结尾。
     const recentBot = records.filter((record) => record.fromBot).map((record) => record.text);
-    const parts = dropRepeatedEndings(generated, recentBot);
+    // 生成的图片插入片段序列（所有文字之后、第一个非文字片段之前）；note 是写进历史的摘要。
+    const withImages = insertImages(
+      dropRepeatedEndings(generated, recentBot),
+      pictures.map((picture) => ({
+        bytes: picture.bytes,
+        mime: picture.mime,
+        note: picture.prompt.slice(0, config.gen.noteMaxChars),
+      })),
+    );
     // 结论随触发消息留存；即使本条回复没产出内容也挂上（记录仍在历史里）。
     if (notes.length > 0) {
       if (!target.opencodeNotes) target.opencodeNotes = [];
@@ -699,7 +752,7 @@ export class ChatRuntime {
         `[opencode] ${session.key} 结论挂到消息 ${target.messageId ?? "-"}：${notes.length} 条 ${notes.reduce((n, t) => n + t.length, 0)} 字符`,
       );
     }
-    if (parts.length === 0) {
+    if (withImages.length === 0) {
       // 模型未产出有效内容（纯空白/接口异常）：记 warn 并跳过本轮发送。
       logger.warn(`[chat] ${session.key} 模型未产出有效内容，跳过发送`);
       return;
@@ -710,15 +763,17 @@ export class ChatRuntime {
       session.scope === "group" && target.messageId !== undefined && session.history.last() !== target;
 
     const members = this.members(session);
-    for (const [index, item] of planSends(parts).entries()) {
+    // 引用只挂第一条文本消息：语音/图片天然不带引用段（见 sendVoice / sendImage），转发不挂。
+    let quotedOnce = false;
+    for (const [index, item] of planSends(withImages).entries()) {
       // 首条立即发；后续按打字速度间隔，合并转发固定等 1.5s。
       if (index > 0) await sleep(item.kind === "forward" ? 1500 : typingDelay(item.part));
       if (item.kind === "forward") {
         await this.sendForward(session, item.text, members);
         continue;
       }
-      // 引用只挂在第一条文本消息上；语音不带引用段（见 sendVoice）。
-      const quoted = index === 0 && quote;
+      const quoted = !quotedOnce && quote && item.kind === "part" && item.part.kind === "text";
+      if (quoted) quotedOnce = true;
       // 语音片段不走 toSegments：合成 → 落 record 段，失败退文字（见 sendVoice）。
       if (item.part.kind === "voice") {
         await this.sendVoice(session, item.part, members);
@@ -726,6 +781,11 @@ export class ChatRuntime {
       }
       const sent = await this.toSegments(item.part, members);
       if (!sent) continue;
+      // 图片单独走 sendImage：失败退兜底文本、不重试图片本身（见 sendImage）。
+      if (item.part.kind === "image") {
+        await this.sendImage(session, sent.segments, sent.text);
+        continue;
+      }
       const segments = quoted ? [replySegment(target.messageId!), ...sent.segments] : sent.segments;
       const quoteOf = quoted ? { name: target.name, text: target.text, fromBot: false } : undefined;
       this.recordSent(session, await this.deps.client.sendMessage(session.target, segments), sent.text, quoteOf);
@@ -775,6 +835,24 @@ export class ChatRuntime {
       this.markSent(session, text);
     } catch (error) {
       logger.warn(`[send] ${session.key} opencode 提示发送失败:`, (error as Error).message);
+    }
+  }
+
+  /**
+   * 发送生图开始的提示：与 opencode 开场通知同理，只记账（归零 + [send] 日志）、不写入会话历史，
+   * 避免这行提示被模型照抄进回复；发送失败只记 warn、不重抛（imageGenTool 的 notice 契约要求不抛出）。
+   * ahead 是本张前面还有几张在画：队列里排队时（ahead > 0）在文案后拼「（当前排在队列第 N 位）」，
+   * N = ahead + 1；没排队（ahead === 0）用原文。
+   */
+  private async sendImageNotice(session: Session, ahead: number): Promise<void> {
+    const notice = config.gen.notice;
+    if (!notice) return;
+    const text = ahead > 0 ? `${notice}（当前排在队列第 ${ahead + 1} 位）` : notice;
+    try {
+      await this.deps.client.sendMessage(session.target, [textSegment(text)]);
+      this.markSent(session, text);
+    } catch (error) {
+      logger.warn(`[send] ${session.key} 生图提示发送失败:`, (error as Error).message);
     }
   }
 
@@ -902,6 +980,23 @@ export class ChatRuntime {
   }
 
   /**
+   * 发送一张生成的图片：失败不重试图片本身，改为补发兜底文本（config.gen.sendFailText）；
+   * 补发也失败则抛出，交给 process 的「处理失败」。不带引用段（引用只挂文本消息）。
+   * @param segments 图片消息段（base64 直发）。
+   * @param text 写进历史的展示文本（[图片：提示词摘要]）。
+   */
+  private async sendImage(session: Session, segments: Segment[], text: string): Promise<void> {
+    try {
+      const id = await this.deps.client.sendMessage(session.target, segments);
+      this.recordSent(session, id, text);
+    } catch (error) {
+      logger.error(`[send] ${session.key} 图片发送失败:`, (error as Error).message);
+      const fallback = config.gen.sendFailText;
+      this.recordSent(session, await this.deps.client.sendMessage(session.target, [textSegment(fallback)]), fallback);
+    }
+  }
+
+  /**
    * 记录「机器人发了一条消息」的副作用，但不写入会话历史：累计强制回复归零 + [send] 日志。
    * 供不需要进入模型上下文的消息复用（如 opencode 开场通知）。
    */
@@ -968,15 +1063,22 @@ export class ChatRuntime {
   }
 
   /**
-   * 把回复片段转成可发送的消息段：文字经 textToSegments（真 @、QQ 小黄脸），表情包按编号查收藏。
-   * 语音片段不走这里（见 sendVoice），故参数收窄为 text/sticker。
+   * 把回复片段转成可发送的消息段：文字经 textToSegments（真 @、QQ 小黄脸），表情包按编号查收藏，
+   * 生成的图片按 base64 直发。语音片段不走这里（见 sendVoice），故参数收窄为 text/sticker/image。
    * @returns 表情包编号不存在时返回 undefined，调用方跳过该段并记警告。
    */
   private async toSegments(
-    part: Extract<ReplyPart, { kind: "text" | "sticker" }>,
+    part: Extract<ReplyPart, { kind: "text" | "sticker" | "image" }>,
     members: Map<string, number>,
   ): Promise<{ segments: Segment[]; text: string } | undefined> {
     if (part.kind === "text") return { segments: textToSegments(part.text, members), text: part.text };
+    if (part.kind === "image") {
+      // segments 是真正发送的 base64 图片段；text 是写进历史的展示文本。
+      return {
+        segments: [{ type: "image", data: { file: `base64://${part.bytes.toString("base64")}` } }],
+        text: `[图片：${part.note}]`,
+      };
+    }
     const sticker = this.deps.stickers?.byId(part.id);
     if (!sticker) {
       logger.warn(`[send] 表情包 #${part.id} 不存在，跳过`);
@@ -987,10 +1089,10 @@ export class ChatRuntime {
   }
 }
 
-// 大致模拟真人打出下一条消息所需的时间：文字按长度估算（上限 3.5s），表情包固定 700ms，
+// 大致模拟真人打出下一条消息所需的时间：文字/语音按长度估算（上限 3.5s），表情包与图片固定 700ms，
 // 再叠加 0-400ms 随机抖动，避免间隔过于机械。
 function typingDelay(part: ReplyPart): number {
-  const base = part.kind === "sticker" ? 700 : Math.min(3500, 500 + part.text.length * 100);
+  const base = part.kind === "sticker" || part.kind === "image" ? 700 : Math.min(3500, 500 + part.text.length * 100);
   return base + Math.floor(Math.random() * 400);
 }
 

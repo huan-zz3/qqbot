@@ -44,6 +44,40 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
     }
   }
 
+  // 文生图：启用时必填项与形状必须自洽（尺寸/格式/压缩级别都进请求体，配错会在每次出图时才炸）。
+  // 不校验 outputFormat 白名单、size 格式、compression 的 0-100 范围：格式由服务端裁决；
+  // GEN_API_KEY 允许为空（有的端点免鉴权）。
+  if (cfg.gen.enabled) {
+    if (!cfg.gen.apiBaseUrl) errors.push("GEN_ENABLED=true 但缺少 GEN_API_BASE_URL");
+    if (!cfg.gen.director.model) errors.push("GEN_ENABLED=true 但缺少 GEN_DIRECTOR_MODEL");
+    // 尺寸与格式进入请求体，含空白必被服务端拒绝。
+    if (!cfg.gen.size || /\s/.test(cfg.gen.size)) {
+      errors.push(`GEN_ENABLED=true 时 GEN_SIZE 必须非空且不含空白（当前 ${cfg.gen.size || "空"}）`);
+    }
+    if (!cfg.gen.outputFormat || /\s/.test(cfg.gen.outputFormat)) {
+      errors.push(`GEN_ENABLED=true 时 GEN_OUTPUT_FORMAT 必须非空且不含空白（当前 ${cfg.gen.outputFormat || "空"}）`);
+    }
+    // 压缩级别会经 Number() 进请求体（"080"→80）：非数字会变成 NaN，JSON 序列化成 null、
+    // multipart 变 "NaN" 发出去——连「由服务端裁决」都做不到，必须在配置边界拒绝。
+    // 只豁免范围与格式白名单：那些服务端能如实裁决。
+    if (cfg.gen.outputCompression && (/\s/.test(cfg.gen.outputCompression) || !Number.isFinite(Number(cfg.gen.outputCompression)))) {
+      errors.push(`GEN_OUTPUT_COMPRESSION 必须是数字（当前 ${cfg.gen.outputCompression}）`);
+    }
+    const positives: [string, number][] = [
+      ["GEN_TIMEOUT_MS", cfg.gen.timeoutMs],
+      ["GEN_MAX_BYTES", cfg.gen.maxBytes],
+      ["GEN_NOTE_MAX_CHARS", cfg.gen.noteMaxChars],
+      ["GEN_DIRECTOR_TIMEOUT_MS", cfg.gen.director.timeoutMs],
+      ["GEN_DIRECTOR_MAX_TOKENS", cfg.gen.director.maxTokens],
+    ];
+    for (const [name, value] of positives) {
+      if (!(value > 0)) errors.push(`${name} 必须为正数（当前 ${value}）`);
+    }
+    if (!Number.isInteger(cfg.gen.queueMax) || cfg.gen.queueMax < 1) {
+      errors.push(`GEN_QUEUE_MAX 必须是正整数（当前 ${cfg.gen.queueMax}）`);
+    }
+  }
+
   // 语音合成：启用时必须配好 MiniMax 参数，否则会表现为「该发语音却发了文字」。
   if (cfg.voice.enabled) {
     if (!cfg.voice.apiKey) errors.push("VOICE_ENABLED 已开启，但缺少 VOICE_API_KEY");

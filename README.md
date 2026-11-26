@@ -273,7 +273,7 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 | `STICKERS_MAX` | 300 | 表情包收藏（活跃）上限，满了淘汰最少用的 |
 | `STICKERS_ARCHIVE_MAX` | 2000 | 淘汰后保留描述的归档上限（归档无文件，可远大于收藏上限），满了淘汰最旧的 |
 | `MEMORY_LEARN_DELAY_MS` | 10000 | 记忆只在 bot 实际回复后整理（范围=触发该次回复的那批消息），回复后等这么久再整理；延迟窗内的多次回复合并为一次 |
-| `PROXY_URL` | | 填 HTTP 代理地址（如 `http://127.0.0.1:7890`）则所有联网请求都走它；留空直连 |
+| `PROXY_URL` | | 填 HTTP 代理地址（如 `http://127.0.0.1:7890`）则公网请求走代理，本机/私网端点直连；留空直连 |
 | `PROMPT_DUMP_DIR` | | 调试用：非空则把每次送给 decider / 回复模型的**完整请求体**落盘成 JSON（每次请求一个文件），便于核对实际提示词；留空关闭。见下方「查看实际 prompt」 |
 | `SCHEDULE_ENABLED` / `SCHEDULE_GROUPS` | false / | 定时群发：按 `SCHEDULE_CRON` 向这些群各发一条 `SCHEDULE_TEXT` |
 | `EXEC_ENABLED` | false | 定时执行本地 shell 命令（多条，只写日志；不受 `/启动` `/停止` 约束） |
@@ -310,6 +310,63 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 - 已有聊天记录可以补学一遍：先停掉 bot，再运行 `pnpm learn-history [条数]`，它会从 NapCat 拉白名单私聊和群的最近记录。
 
 `data/` 里有群友的个人信息和表情包，不要提交或公开。
+
+## 生图（可选）
+
+开启后回复模型多一个 `generate_image` 工具，参数：`style`（风格名，取值来自风格库，工具参数说明里带每个风格的简介）、`prompt`（完整的中文画面描述）、`reference`（可选，模型可见上下文里的参考图编号）。内部先把「风格正文 + 中文画面描述（+ 参考图）」交给**导演 LLM** 改写成一段英文绘图提示词，再请求 OpenAI 兼容生图服务出图；图片不落盘，以 `base64://` 直接发 QQ。图片插在所有文字之后、表情包/语音之前，是独立一条消息。一次回复最多画一张：生图组 `maxRounds=1`——模型把风格名/参考图编号写错时，本批也只有一次机会（失败文本会列出可用值，但不会再给一次调用额度）。
+
+- **端点兼容**：无参考图走 `POST /images/generations`（JSON），有参考图走 `POST /images/edits`（multipart，单张用 `image` 字段，绝不发 `image[]`）。上游实测（sd.cpp）：`generations` 只读取 `prompt` / `n` / `size` / `output_format` / `output_compression`，`model` 与 `response_format` 被忽略；响应只有 `data[0].b64_json`（没有 url），所以本实现也不发 `response_format`。`output_format` 合法值 png / jpeg（部署开 `SD_WEBP=ON` 时 webp 也可用）。实测耗时：1024x1024 约 17s、720x1280 约 12s、带参考图 edits 约 32s。配了 `PROXY_URL` 时，本机/私网（`127.*`、`10.*`、`192.168.*`、`172.16-31.*`、`localhost`、`::1`、`*.local`）的生图/导演端点会直连，公网端点才走代理。
+- **运维警告**：zimage 族模型带 `image` 的 edits 会触发 GGML_ASSERT，**直接杀掉整个服务进程**；只有 flux / moss 可以带图编辑。代码不做这个判断（约束只写在这里），选模型时自行避开。
+- `GEN_SIZE` / `GEN_OUTPUT_FORMAT` 只校验非空且不含空白；`GEN_OUTPUT_COMPRESSION` 留空=不发送该字段，配了必须是有限数字（不能含空白或非数字）。其余原样透传；非法值由上游 400 回显，bot 把错误文本原样转告（不静默吞掉）。
+- **与 `send_reply` 的配合**：同一轮里既调 `send_reply` 又调 `generate_image` 时，`send_reply` 被忽略（终局工具与普通工具同轮的既有语义）；模型下一轮看到「图片已生成」后再调 `send_reply`，图随文字一起发出。
+- **历史记录**：成功后会话历史里单独记一条 bot 消息 `[图片：<导演最终提示词>]`（导演失败回退中文直拼时是中文提示词），超过 `GEN_NOTE_MAX_CHARS` 截断——记忆与 decider 看到的是这段提示词，不是图片本身。图片发送失败不重试，改为补发 `GEN_SEND_FAIL_TEXT`；图片消息不带引用段。
+- **参考图**：取**模型可见上下文（历史窗口）里**的图片/表情包段，按出现顺序编号、**不带图片描述**、不设张数上限（受上下文窗口自然限制）；一次生成最多用一张；商城表情（mface）与动图（gif）不支持。`reference` 参数接受数字或数字字符串（如 `1` / `"1"`）。**只有工具真正被调用时才下载**选中的那张——QQ 图床 URL 可能已过期，下载失败就如实转告；下载上限走 `IMAGES_MAX_BYTES`（不是 `GEN_MAX_BYTES`，后者只约束出图结果）。
+- **导演**：走 OpenAI 兼容 `/chat/completions`，要求只输出一段英文提示词；`finish_reason=length`（输出被截断）判失败，导演失败回退「风格正文 + 用户原话」的中文直拼提示词出图并记 warn。**带参考图但未配 `GEN_DIRECTOR_BASE_URL` 时直接跳过导演走直拼**（回退的 DeepSeek 不支持图像输入）。配的导演端点必须支持图像输入；若配了 `GEN_DIRECTOR_BASE_URL` 但端点不收图，带参考图的请求会先 400 再回退中文直拼（多一次请求与延迟）。
+- **队列**：全局一张一张串行画（跨会话也串行），`GEN_QUEUE_MAX` 个名额满时直接拒绝，模型收到「生图队列已满（前面还有 N 张在画）」；排队等待不计入 `GEN_TIMEOUT_MS`（超时只包真正发出的那次请求）。失败不自动重试，错误文本交回模型自行调整。
+- **提示**：`GEN_NOTICE_TEXT` 非空时入队成功后先发一条提示（如「在画了，稍等…」），与 opencode 开场通知同理**不写入会话历史**（避免被模型照抄进回复），只归零发言计数。若入队时前面还有任务，会自动在提示后拼「（当前排在队列第 N 位）」；排在第一位（没在排队）时不拼。
+- **风格库**：`GEN_STYLE_DIR` 下每个风格一个 `.md` / `.txt` 文件，文件名（去扩展名）即风格名，只允许小写字母/数字开头、其后小写字母/数字/`_`/`-`；同名不同扩展算冲突、单文件 ≤64KB、目录至少一个风格。每个文件用一行 `---` 分成两段：以上是简介（一句话，进入回复模型的工具参数说明供它选风格），以下是正文（完整中文风格说明，原样进入导演请求）；两段都必须非空。启用时目录缺失/为空/文件名非法/重名/超限/格式不合法，或 `GEN_DEFAULT_STYLE` 配了却不在目录里，都会**启动报错退出**。增删改风格文件无需重启：每次生图先比目录 mtime、变了才重扫，文件内容每次现读，改文件内容即时生效，格式改坏在下次调用时报错；但 `GEN_STYLE_DIR` 的路径本身在启动时装载，改路径需重启。
+
+风格文件示例：
+
+```text
+data/image-styles/
+├── anime.md
+├── pixel.txt
+└── sketch.md
+
+anime.md：
+日系赛璐璐动画风，适合明亮的日常场景与人物特写。
+---
+日系赛璐璐动画风格：明亮的高饱和用色，干净线稿，扁平阴影，背景分多层景深……
+```
+
+`---` 之上是给回复模型挑风格的短简介（不发给导演）；之下是给导演的正文（原样进入导演请求），写清画风、用色、构图习惯即可。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `GEN_ENABLED` | false | 总开关；改后需重启（工具挂载发生在启动期） |
+| `GEN_API_BASE_URL` | | 生图服务端点（OpenAI 兼容，填到 `/v1`、不带 `/images/...`）；启用时必填 |
+| `GEN_API_KEY` | | 可空；空则不发 `Authorization` |
+| `GEN_MODEL` | | 可空；空则不发送 `model` 字段（上游会忽略该字段） |
+| `GEN_SIZE` | 1024x1024 | 出图尺寸；须非空且不含空白 |
+| `GEN_OUTPUT_FORMAT` | png | 出图格式（png/jpeg/webp）；须非空且不含空白，非法值由上游 400 回显 |
+| `GEN_OUTPUT_COMPRESSION` | | 空=不发送该字段；配了必须是有限数字（不能含空白或非数字） |
+| `GEN_TIMEOUT_MS` | 120000 | 单次生图请求超时（毫秒）；排队等待不计入 |
+| `GEN_MAX_BYTES` | 8388608 | 单张出图字节上限，超出判失败 |
+| `GEN_STYLE_DIR` | data/image-styles | 风格库目录；路径启动时装载（改路径需重启），目录内容懒重扫 |
+| `GEN_DEFAULT_STYLE` | | 默认风格名；配了启动时校验必须存在于风格目录，否则报错退出 |
+| `GEN_NOTE_MAX_CHARS` | 200 | 历史里 `[图片：…]` 摘要的截断上限（字符） |
+| `GEN_QUEUE_MAX` | 3 | 全局排队名额；须为正整数 |
+| `GEN_NOTICE_TEXT` | | 入队后先发的提示文本；留空不发（不写会话历史）；有排队时自动拼「（当前排在队列第 N 位）」 |
+| `GEN_SEND_FAIL_TEXT` | 图片发送失败 | 图片发送失败时补发的兜底文本 |
+| `GEN_PROMPT` | （内置说明） | 给模型的生图工具说明；留空用内置默认 |
+| `GEN_DIRECTOR_BASE_URL` | | 导演端点（OpenAI 兼容）；留空回退 `DEEPSEEK_BASE_URL`。带参考图时必须配置，否则跳过导演走直拼 |
+| `GEN_DIRECTOR_API_KEY` | | 导演密钥；留空回退 `DEEPSEEK_API_KEY` |
+| `GEN_DIRECTOR_MODEL` | | 导演模型名；启用生图时必填，缺失启动报错退出 |
+| `GEN_DIRECTOR_TIMEOUT_MS` / `GEN_DIRECTOR_MAX_TOKENS` | 60000 / 1024 | 导演请求超时（毫秒）与输出上限 |
+| `GEN_DIRECTOR_PROMPT` | （内置说明） | 导演系统提示词；留空用内置默认 |
+
+启用时的启动校验：`GEN_API_BASE_URL` / `GEN_DIRECTOR_MODEL` 必填，`GEN_SIZE` / `GEN_OUTPUT_FORMAT` 非空且不含空白，`GEN_OUTPUT_COMPRESSION` 留空=不发送、配了必须是有限数字（不能含空白或非数字），`GEN_TIMEOUT_MS` / `GEN_MAX_BYTES` / `GEN_NOTE_MAX_CHARS` / `GEN_DIRECTOR_TIMEOUT_MS` / `GEN_DIRECTOR_MAX_TOKENS` 为正，`GEN_QUEUE_MAX` 为正整数；任一不满足启动即报错退出。除 `GEN_ENABLED`（需重启）与 `GEN_STYLE_DIR` 的路径本身（启动时装载）外，其余 `GEN_*` 调用时现读，`/重载` 即生效。
 
 ## 语音回复（可选）
 

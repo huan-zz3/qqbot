@@ -27,6 +27,8 @@ import { createDecider, type Decider } from "./decider/client.js";
 import { errorText } from "./errors.js";
 import { takeEnvWarnings } from "./env-file.js";
 import { CronExecutor } from "./exec/cron-exec.js";
+import { ImageGenClient } from "./gen/client.js";
+import { loadStyles } from "./gen/styles.js";
 import { DEEPSEEK_MODEL, completeJson } from "./llm/deepseek.js";
 import { VISION_MODEL, describeImage } from "./llm/vision.js";
 import { logger } from "./logger.js";
@@ -255,7 +257,39 @@ async function main(): Promise<void> {
         )
       : undefined;
   materials?.start();
-  runtime = new ChatRuntime({ client, decider, search, opencode, agentClient, stickers, images, materials, memory, power, handoff });
+  // 文生图：启用时装载风格库并创建出图客户端，交给 runtime 在回复时挂 generate_image 工具；
+  // 风格目录缺失/非法、或默认风格名不在目录里都直接退出，绝不静默不挂工具。
+  let imageGen: { client: ImageGenClient; styles: ReturnType<typeof loadStyles> } | undefined;
+  if (config.gen.enabled) {
+    try {
+      const styles = loadStyles(config.gen.styleDir);
+      if (config.gen.defaultStyle && !styles.names().includes(config.gen.defaultStyle)) {
+        logger.error(`GEN_DEFAULT_STYLE=${config.gen.defaultStyle} 不在风格目录里（可用：${styles.names().join("、")}）`);
+        process.exit(1);
+      }
+      imageGen = { client: new ImageGenClient(), styles };
+      logger.info(`gen=on(size=${config.gen.size}, styles=${styles.names().length}, director=${config.gen.director.model})`);
+    } catch (error) {
+      logger.error(`GEN_ENABLED=true 但风格目录不可用：${(error as Error).message}`);
+      process.exit(1);
+    }
+  } else {
+    logger.info("gen=off（GEN_ENABLED=false）");
+  }
+  runtime = new ChatRuntime({
+    client,
+    decider,
+    search,
+    opencode,
+    agentClient,
+    stickers,
+    images,
+    materials,
+    memory,
+    power,
+    handoff,
+    imageGen,
+  });
   // 群管理依赖 decider；启用了却没有 decider 时明确告警，而不是静默失效。
   if (config.moderation.enabled) {
     if (decider) moderation = new Moderation({ client, decider, power, handoff });

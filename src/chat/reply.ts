@@ -9,7 +9,8 @@
  *
  * 发送规划（planSends）：短回复逐段（逐行）发；行数超过 forwardParts（默认 5）或总字数超过
  * forwardChars（默认 300）时，第一条文本一律单独发普通消息，从第二条起合并成一条转发；
- * 只有一条文本时不产生转发（该行直接发普通消息）。表情包与语音始终作为普通消息排在转发之后。
+ * 只有一条文本时不产生转发（该行直接发普通消息）。非文字片段（生成的图片、语音、表情包）
+ * 始终作为普通消息排在转发之后。
  *
  * 关键约束：提示词只交代事实（聊天记录格式、可用表情包、是否挂了搜索），不写长度/语气规则、
  * 不给示例句——模型会照抄示例。模型复读自己最近结尾的问题由 dropRepeatedEndings 处理。
@@ -39,13 +40,15 @@ export type ReplyContext = {
   now: number; // 当前时间戳（毫秒）
   filesEnabled?: boolean; // 是否启用了压缩包能力（影响 opencode 提示词里是否说明压缩包）
   materials?: string; // 本批压缩包解压清单（目录 + 文件清单 + 护栏）；空则不注入该段
+  references?: string; // 本批可作参考图的图片清单（image-gen.ts buildReferenceSection 产物）；空则不注入该段
 };
 
-/** 一条待发送的回复片段：普通文字、某编号的收藏表情包，或要合成语音的文本。 */
+/** 一条待发送的回复片段：普通文字、某编号的收藏表情包、要合成语音的文本，或一张生成的图片。 */
 export type ReplyPart =
   | { kind: "text"; text: string }
   | { kind: "sticker"; id: number }
-  | { kind: "voice"; text: string; emotion?: VoiceEmotion };
+  | { kind: "voice"; text: string; emotion?: VoiceEmotion }
+  | { kind: "image"; bytes: Buffer; mime: string; note: string };
 
 /** planSends 算出的发送计划：单个片段，或一整段合并转发。 */
 export type Outgoing = { kind: "part"; part: ReplyPart } | { kind: "forward"; text: string };
@@ -115,6 +118,11 @@ export function buildSystemPrompt(ctx: ReplyContext, toolNames: string[], search
   if (toolNames.includes("send_client")) {
     // 客户端分发说明：来自 config.agentClient.prompt（env 可覆盖）；没有这个工具就不提，避免模型空谈。
     lines.push("", config.agentClient.prompt);
+  }
+  if (toolNames.includes("generate_image")) {
+    // 生图说明：来自 config.gen.prompt（env 可覆盖）；参考图清单（本批有图才有）紧随其后。
+    lines.push(config.gen.prompt);
+    if (ctx.references) lines.push("", ctx.references);
   }
   if (ctx.stickers.length > 0) {
     // 编号清单与 send_reply 的 stickers 参数一一对应。
@@ -313,9 +321,30 @@ export function dropRepeatedEndings(parts: ReplyPart[], recentBotTexts: string[]
 }
 
 /**
+ * 把生成的图片片段插进回复片段序列：所有文字之后、第一个非文字片段（语音/表情包）之前；
+ * 没有非文字片段时追加末尾。纯函数：不修改入参，返回新数组。
+ * @param images 本轮生成的图片（bytes/mime/note），按生成顺序插入。
+ */
+export function insertImages(
+  parts: ReplyPart[],
+  images: Array<{ bytes: Buffer; mime: string; note: string }>,
+): ReplyPart[] {
+  if (images.length === 0) return parts;
+  const inserted: ReplyPart[] = images.map((image): ReplyPart => ({
+    kind: "image",
+    bytes: image.bytes,
+    mime: image.mime,
+    note: image.note,
+  }));
+  const at = parts.findIndex((part) => part.kind !== "text");
+  return at === -1 ? [...parts, ...inserted] : [...parts.slice(0, at), ...inserted, ...parts.slice(at)];
+}
+
+/**
  * 规划发送方式：短回复逐段（逐行）发出；长回复（行数 > forwardParts 或字数 > forwardChars）
  * 第一条文本一律单独发普通消息，从第二条起合并成一条转发；只有一条文本时该行直接发普通消息。
- * 表情包与语音始终作为独立普通消息排在转发之后（语音不带引用，见 runtime.ts 的 sendVoice）。
+ * 非文字片段（生成的图片、语音、表情包）始终作为独立普通消息排在转发之后（语音不带引用，
+ * 见 runtime.ts 的 sendVoice），顺序沿用 parts 原顺序。
  */
 export function planSends(parts: ReplyPart[]): Outgoing[] {
   const texts = parts.filter((part): part is Extract<ReplyPart, { kind: "text" }> => part.kind === "text");
@@ -329,7 +358,7 @@ export function planSends(parts: ReplyPart[]): Outgoing[] {
   const body = texts.slice(1);
   // 从第二条起才合并；只有一条文本时没有可合并的内容，不再产生转发项。
   if (body.length > 0) plan.push({ kind: "forward", text: body.map((part) => part.text).join("\n") });
-  for (const part of parts) if (part.kind === "sticker" || part.kind === "voice") plan.push({ kind: "part", part });
+  for (const part of parts) if (part.kind !== "text") plan.push({ kind: "part", part });
   return plan;
 }
 
@@ -443,7 +472,7 @@ export function sendClientTool(options: { fileName: string; send: () => Promise<
   };
 }
 
-/** generateReply 可用的后端：MCP 联网搜索、只读 OpenCode 与客户端分发，均为可选。 */
+/** generateReply 可用的后端：MCP 联网搜索、只读 OpenCode、客户端分发与生图工具，均为可选。 */
 export type ReplyTools = {
   search?: McpSearch;
   // 只读 OpenCode 后端、会话键与额外授权目录成对提供：键不可能缺失（避免静默退化为跨会话共享队列）。
@@ -458,13 +487,16 @@ export type ReplyTools = {
   };
   // send_client 的发送动作；fileName 仅用于工具描述。
   sendClient?: { fileName: string; send: () => Promise<string> };
+  // 已装配好的生图工具（image-gen.ts imageGenTool 的产物，含本批参考图与回调）。
+  imageGen?: Tool;
   // opencode 开始执行时的一次性通知（如“正在查看”）；缺省表示不发。
   onOpencodeStart?: () => void | Promise<void>;
 };
 
 /**
  * 生成回复：拼 system + 聊天记录交给 deepseek（可能带工具循环），再解析成片段。
- * 联网搜索与 opencode 各成一个工具组，各自独立计轮（上限见 config.search/opencode.maxToolRounds）。
+ * 联网搜索与 opencode 各成一个工具组，各自独立计轮（上限见 config.search/opencode.maxToolRounds）；
+ * 客户端分发与生图也各自成组（均为一轮封顶的一次性动作）。
  * send_reply 是常驻的终局工具：命中即结束循环，正文与表情包都在它的参数里；
  * 未命中但有正文时按纯文本兜底（无表情）并记 warn。
  * @param ctx 会话快照。
@@ -505,6 +537,10 @@ export async function generateReply(ctx: ReplyContext, backends: ReplyTools): Pr
       tools: [sendClientTool(backends.sendClient)],
       maxRounds: 1,
     });
+  }
+  // 生图独立成组：一次回复最多画一张（imageGenTool 内部另有同轮去重），一轮即封顶。
+  if (backends.imageGen) {
+    groups.push({ name: "image", label: "生图", tools: [backends.imageGen], maxRounds: 1 });
   }
   const toolNames = groups.flatMap((group) => group.tools.map((tool) => tool.definition.function.name));
   const messages: ChatMessage[] = [

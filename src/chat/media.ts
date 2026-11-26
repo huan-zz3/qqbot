@@ -1,9 +1,11 @@
 /**
  * media.ts —— 图片下载、格式识别与描述清洗的公共工具。
  *
- * 被 stickers.ts / images.ts 共用：
- *   - downloadImage：15 秒超时下载，校验大小上限，按字节魔数识别 MIME；
- *   - dataUrl：转 base64 data URL，供多模态识图接口消费；
+ * 被 stickers.ts / images.ts / chat/image-gen.ts / gen/client.ts / gen/director.ts 共用：
+ *   - downloadImage：15 秒超时下载，校验大小上限，按字节魔数识别 MIME
+ *     （image-gen.ts 下载生图参考图也走它，上限用 IMAGES_MAX_BYTES）；
+ *   - dataUrl：转 base64 data URL，供多模态识图接口与生图导演的参考图消费；
+ *   - sniffMime：按字节魔数识别 MIME（gen/client.ts 用它兜底识别出图结果格式）；
  *   - cleanDescription：清理识图输出里「（图中无文字）」类噪声并压成单行。
  * Describe 是识图函数的统一契约：输入 data URL，返回描述文本。
  */

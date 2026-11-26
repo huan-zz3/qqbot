@@ -52,6 +52,8 @@ export type ChatRecord = {
   quote?: Quote;
   // 本条消息携带的文件（群/私聊文件段）；供 opencode 调用时懒加载文本内容。
   files?: FileRef[];
+  // 本条消息携带的图片/表情包段（生图可作参考图）；mface 与无 url 的段不入内，不参与文本渲染。
+  media?: Array<{ url: string; sticker: boolean }>;
   // 表情包描述、@ 展示名、引用内容全部补齐后 resolve。
   ready?: Promise<void>;
   // 这条消息触发的 opencode 成功结论；只有 reply.buildTranscript 可以渲染，decider 与记忆整理不得读取。

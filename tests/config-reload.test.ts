@@ -132,3 +132,21 @@ test("the persona file is re-read on reload", () => {
   assert.equal(config.bot.personaFile, "");
   assert.equal(config.bot.personaRules, "");
 });
+
+// —— GEN_OUTPUT_COMPRESSION 数字校验（回退测试：非数字会在请求体里变成 NaN→null）——
+
+// 生图启用的最小合法配置：apiBaseUrl 与 director.model 必填，其余走默认值。
+const GEN_VALID = ["GEN_ENABLED=true", "GEN_API_BASE_URL=http://127.0.0.1:1", "GEN_DIRECTOR_MODEL=test-director"];
+
+test("a non-numeric GEN_OUTPUT_COMPRESSION rejects the whole reload", () => {
+  const errors = expectReloadError(() => reloadConfig(envFile([...GEN_VALID, "GEN_OUTPUT_COMPRESSION=abc"])));
+  assert.ok(errors.some((line) => line.includes("GEN_OUTPUT_COMPRESSION")), errors.join(" | "));
+  // 整批拒绝：config 保持旧值（默认关闭）。
+  assert.equal(config.gen.enabled, false);
+});
+
+test("a numeric GEN_OUTPUT_COMPRESSION reloads without errors", () => {
+  const result = reloadConfig(envFile([...GEN_VALID, "GEN_OUTPUT_COMPRESSION=80"]));
+  assert.equal(config.gen.outputCompression, "80");
+  assert.ok(!result.unknown.includes("GEN_OUTPUT_COMPRESSION"));
+});

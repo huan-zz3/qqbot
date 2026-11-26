@@ -34,6 +34,7 @@ const {
   buildReplyParts,
   sendReplyTool,
   generateReply,
+  insertImages,
 } = await import("../src/chat/reply.js");
 const { config } = await import("../src/config.js");
 
@@ -390,4 +391,76 @@ test("generateReply returns nothing when the model outputs nothing", async () =>
   await withFetchReply({ choices: [{ message: { content: "" } }] }, async () => {
     assert.deepEqual(await generateReply(replyCtx, {}), []);
   });
+});
+
+// —— 生图片段（image kind 由 runtime 的生图工具注入）——
+
+// insertImages：图片插在所有文字之后、第一个非文字片段（语音/表情包）之前；
+// 纯文字时追加末尾；不突变入参（返回新数组）。
+test("insertImages places images between text and non-text parts without mutating input", () => {
+  const voice = { kind: "voice" as const, text: "语音内容" };
+  const sticker = { kind: "sticker" as const, id: 3 };
+  const first = { bytes: Buffer.from("img1"), mime: "image/png", note: "水彩猫" };
+  const second = { bytes: Buffer.from("img2"), mime: "image/png", note: "像素猫" };
+  const parts = [text("第一行"), voice, sticker];
+  assert.deepEqual(insertImages(parts, [first, second]), [
+    text("第一行"),
+    { kind: "image", bytes: Buffer.from("img1"), mime: "image/png", note: "水彩猫" },
+    { kind: "image", bytes: Buffer.from("img2"), mime: "image/png", note: "像素猫" },
+    voice,
+    sticker,
+  ]);
+  // 入参保持原样；没有图片要插时原样返回。
+  assert.deepEqual(parts, [text("第一行"), voice, sticker]);
+  assert.equal(insertImages(parts, []).length, 3);
+  // 纯文字回复：图片追加到末尾。
+  assert.deepEqual(insertImages([text("只有文字")], [first]), [
+    text("只有文字"),
+    { kind: "image", bytes: Buffer.from("img1"), mime: "image/png", note: "水彩猫" },
+  ]);
+});
+
+// planSends 的转发分支回收所有非文字片段：生成的图片与表情包按原顺序排在转发之后，不丢。
+test("planSends keeps generated images as normal messages after the forward", () => {
+  const image = { kind: "image" as const, bytes: Buffer.from("img"), mime: "image/png", note: "水彩猫" };
+  const sticker = { kind: "sticker" as const, id: 3 };
+  // REPLY_FORWARD_PARTS=2：三段文本触发转发；image 与 sticker 按原顺序保留为普通消息。
+  assert.deepEqual(planSends([text("第一行"), text("第二行"), text("第三行"), image, sticker]), [
+    { kind: "part", part: text("第一行") },
+    { kind: "forward", text: "第二行\n第三行" },
+    { kind: "part", part: image },
+    { kind: "part", part: sticker },
+  ]);
+  // 短路径原样逐段发出（image 自然包含）。
+  assert.deepEqual(planSends([text("在的"), image]), [
+    { kind: "part", part: text("在的") },
+    { kind: "part", part: image },
+  ]);
+});
+
+// 生图说明只在挂了 generate_image 时出现：文案来自 config.gen.prompt，
+// 参考图清单（ctx.references）非空时紧随其后；两者都不越界到没挂工具的提示词里。
+test("system prompt explains image generation only when the tool is mounted", () => {
+  const ctx = {
+    scope: "group" as const,
+    sessionLabel: "测试群",
+    botName: "小猫",
+    personaIdentity: "",
+    personaRules: "",
+    records: [],
+    pending: new Set<never>(),
+    stickers: [],
+    memories: [],
+    now: Date.now(),
+    references: "本批消息里可作参考图的图片（按出现顺序编号；只有这些能用于改图）：\n#1 来自 张三 的图片",
+  };
+  const withTool = buildSystemPrompt(ctx, ["generate_image"]);
+  assert.ok(withTool.includes(config.gen.prompt));
+  assert.match(withTool, /#1 来自 张三 的图片/);
+  // 挂了工具但没有参考图：不出现清单段。
+  assert.doesNotMatch(buildSystemPrompt({ ...ctx, references: undefined }, ["generate_image"]), /只有这些能用于改图/);
+  // 没挂工具：说明与清单都不出现。
+  const without = buildSystemPrompt(ctx, ["search_tool"]);
+  assert.ok(!without.includes(config.gen.prompt));
+  assert.doesNotMatch(without, /只有这些能用于改图/);
 });

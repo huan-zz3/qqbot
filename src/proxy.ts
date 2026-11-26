@@ -5,14 +5,68 @@
  * 在进程启动最早期调用一次 installProxy()，本项目所有 fetch（deepseek、MCP 搜索、
  * 图片下载）以及 decider（内部用 globalThis.fetch）都会走同一个代理。
  * PROXY_URL 留空则不安装，保持直连。
+ * 内网/私网目标不能经代理出（本地服务经代理反而连不上）：dispatcherFor 为这类 URL
+ * 返回直连 dispatcher，需要绕过的调用方用 undici 包的 fetch 消费它（协议墙见
+ * directAgent 的注释）；公网请求仍走全局 fetch 与全局代理。
  */
-import { ProxyAgent, setGlobalDispatcher } from "undici";
+import { Agent, ProxyAgent, setGlobalDispatcher, type Dispatcher } from "undici";
 
 import { config } from "./config.js";
 import { logger } from "./logger.js";
 
 /** 永远不经过代理的本机地址。 */
 const LOCAL_HOSTS = ["127.0.0.1", "localhost", "::1"];
+
+/**
+ * 本机/私网请求专用的直连 dispatcher（npm undici 的 Agent，模块级单例，连接池跨请求复用）。
+ * 协议墙（Node 24 实测）：npm undici（8.x）与 Node 内置 undici（7.29）的 fetch/dispatcher
+ * handler 协议不兼容——此实例只能交给 undici 包自己的 fetch 消费（见 gen/client.ts、
+ * gen/director.ts）；直接放进全局 fetch 的 init 会报 invalid onRequestStart method。
+ */
+const directAgent = new Agent();
+
+/**
+ * hostname 是否本机/私网：localhost、::1、*.local、127.*、10.*、192.168.*、172.16-31.*。
+ * 注意：WHATWG URL 的 IPv6 hostname **保留方括号**（Node v24 实测
+ * `new URL("http://[::1]:1").hostname === "[::1]"`），比较前先剥掉首尾方括号，
+ * `::1` 等分支才能命中。IPv4-mapped（`[::ffff:10.0.0.1]`）与 ULA（`[fd00::…]`）
+ * 剥后**不**匹配任何私网规则、会走代理——现网未见此用例，需要时再扩。
+ */
+function isPrivateHost(hostname: string): boolean {
+  // IPv6 hostname 带 [ ]（见上），剥掉后再判断；非 IPv6 字面量不受影响。
+  if (hostname.startsWith("[") && hostname.endsWith("]")) {
+    hostname = hostname.slice(1, -1);
+  }
+  return (
+    hostname === "localhost" ||
+    hostname === "::1" ||
+    hostname.endsWith(".local") ||
+    hostname.startsWith("127.") ||
+    hostname.startsWith("10.") ||
+    hostname.startsWith("192.168.") ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(hostname)
+  );
+}
+
+/**
+ * 按单次请求的 URL 选择 dispatcher：配了代理且目标主机是本机/私网时返回直连
+ * dispatcher（directAgent），调用方须用 undici 包的 fetch 消费（协议墙见其注释）；
+ * 其余返回 undefined，沿用全局 dispatcher——公网仍走代理，没配代理时全局本就是直连。
+ * URL 非法同样返回 undefined，报错留给 fetch 本身。
+ *
+ * @param url 完整请求 URL。
+ * @param proxyUrl 代理地址；默认取 config.proxy.url，留空视为未配代理（恒返回 undefined）。
+ */
+export function dispatcherFor(url: string, proxyUrl: string = config.proxy.url): Dispatcher | undefined {
+  if (!proxyUrl) return undefined;
+  let hostname: string;
+  try {
+    hostname = new URL(url).hostname;
+  } catch {
+    return undefined;
+  }
+  return isPrivateHost(hostname) ? directAgent : undefined;
+}
 
 /**
  * 按给定 URL 安装全局代理：url 非空时设为全局 dispatcher，返回是否启用。

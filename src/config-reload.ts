@@ -83,6 +83,11 @@ const RESTART_ONLY_KEYS = new Set<string>([
   "FILES_STORE_MAX_BYTES",
   "FILES_SWEEP_MS",
   "IMAGES_ENABLED",
+  // GEN_* 里只有这两项启动期固定：总开关（挂生图工具）与风格库目录（启动时注入
+  // StyleBook.loadStyles，目录内容靠 mtime 懒重扫热生效、改路径本身必须重启）；
+  // 其余键调用时现读，热生效。
+  "GEN_ENABLED",
+  "GEN_STYLE_DIR",
   "MEMORY_ENABLED",
   "MEMORY_FILE",
   "HISTORY_MAX_MESSAGES",
