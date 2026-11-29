@@ -96,7 +96,7 @@ else
 fi
 
 # 客户端版本与 bot 版本没有对应关系（兼容判定由协议 v 承担），故不读 package.json。
-AGENT_CLIENT_VERSION="${AGENT_CLIENT_VERSION:-0.2.0}"
+AGENT_CLIENT_VERSION="${AGENT_CLIENT_VERSION:-0.3.0}"
 
 OUT_DIR="$ROOT/data/agent-client"
 mkdir -p "$OUT_DIR"

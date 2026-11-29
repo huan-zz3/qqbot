@@ -191,7 +191,7 @@ func (u *ui) line(format string, a ...any) {
 
 func (u *ui) showPairingCode(code string) {
 	const bar = "=============================================="
-	u.printf("\n%s\n  配对码：%s\n\n  把它发给 bot\n%s\n\n", bar, code, bar)
+	u.printf("\n%s\n  配对码：%s\n\n  把它发给小幻，不要关闭本窗口\n%s\n\n", bar, code, bar)
 }
 
 // toolCall 打一行调用摘要；toolResult 打一行结果，与命令摘要同列对齐。
