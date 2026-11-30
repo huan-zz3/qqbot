@@ -53,6 +53,20 @@ test("默认值：关闭、04 点切日、recipes=[photo]、默认文案与路�
   assert.equal(cfg.todayGirl.dir, "data/today-girl");
   assert.equal(cfg.todayGirl.tagDir, "assets/today-girl-v8");
   assert.equal(cfg.todayGirl.directorPrompt, "");
+  assert.match(cfg.todayGirl.prompt, /今日女友/);
+});
+
+test("TODAY_GIRL_PROMPT：留空回退内置默认，配置后取配置值", () => {
+  reset();
+  const fallback = buildConfig().todayGirl.prompt;
+  assert.ok(fallback.length > 0);
+  assert.match(fallback, /纯属虚构/);
+
+  process.env.TODAY_GIRL_PROMPT = "自定义功能说明（测试用）";
+  assert.equal(buildConfig().todayGirl.prompt, "自定义功能说明（测试用）");
+
+  process.env.TODAY_GIRL_PROMPT = "   ";
+  assert.equal(buildConfig().todayGirl.prompt, fallback);
 });
 
 test("RECIPES 空串回退 [photo]；STYLES 按逗号切分", () => {

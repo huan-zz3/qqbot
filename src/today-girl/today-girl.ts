@@ -56,18 +56,23 @@ export class TodayGirl {
   /** 消息事件入口：同步返回，异步跑，不抛（内部 catch）。 */
   handle(event: MessageEvent): void {
     // 全部前置过滤都同步完成：不满足时连 Promise 都不建（避免无意义的微任务与日志）。
-    if (!config.todayGirl.enabled) return;
     if (event.message_type !== "group") return;
     if (event.group_id === undefined) return;
-    // 生效群每消息现读：/重载 会整体替换 Set。
-    const groups = config.todayGirl.groups.size > 0 ? config.todayGirl.groups : config.bot.groups;
-    if (!groups.has(event.group_id)) return;
+    // enabled 与生效群判定只留在 activeIn 一处（reply() 也调它），这里不再重复查。
+    if (!this.activeIn(event.group_id)) return;
     if (this.deps.power && !this.deps.power.on) {
       logger.info("[today-girl] 停机中跳过", `群=${event.group_id}`, `QQ=${event.user_id}`);
       return;
     }
     if (event.user_id === (event.self_id ?? 0)) return;
     void this.run(event);
+  }
+
+  /** 该群是否启用今日女友（生效群现读：/重载 会整体替换 Set）。 */
+  activeIn(groupId: number): boolean {
+    if (!config.todayGirl.enabled) return false;
+    const groups = config.todayGirl.groups.size > 0 ? config.todayGirl.groups : config.bot.groups;
+    return groups.has(groupId);
   }
 
   /** 给回复模型的「一日画像」行；无命中返回 []。 */

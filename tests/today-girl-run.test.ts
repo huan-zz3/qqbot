@@ -23,6 +23,7 @@ process.env.TODAY_GIRL_TEXT = "今日份的女友，只此一日～";
 process.env.GEN_ENABLED = "true";
 
 const { TodayGirl } = await import("../src/today-girl/today-girl.js");
+const { config } = await import("../src/config.js");
 const { openArchive } = await import("../src/today-girl/archive.js");
 type MessageEvent = import("../src/napcat/types.js").MessageEvent;
 type Segment = import("../src/napcat/types.js").Segment;
@@ -361,4 +362,18 @@ test("配额不回滚：reserve 抛错后该群该时段 used 已 +1 且保持",
     quota: Record<string, Record<string, number>>;
   };
   assert.equal(onDisk.quota["103"]?.["480"], 1);
+});
+
+test("activeIn：生效群命中 true、群外 false、总开关关闭 false", (t) => {
+  const h = harness(t);
+  assert.equal(h.generator.activeIn(101), true);
+  assert.equal(h.generator.activeIn(999), false);
+
+  const previous = config.todayGirl.enabled;
+  config.todayGirl.enabled = false;
+  try {
+    assert.equal(h.generator.activeIn(101), false);
+  } finally {
+    config.todayGirl.enabled = previous;
+  }
 });

@@ -121,7 +121,9 @@ export function parseQuota(raw: string): QuotaSlot[];   // "08:00-12:00:3,12:00-
 5. 发送 `[at, " ", TODAY_GIRL_TEXT, image]`；`TODAY_GIRL_TEXT` trim 为空则 `[at, image]`。发送失败只 warn。
 6. 全程不写会话历史、不归零 `sinceBot`、不参与记忆学习、无引用段（与 welcome 同构）。
 
-## 7. 注入回复模型：`ReplyContext.todayGirl?: string`
+## 7. 注入回复模型：`ReplyContext.todayGirl?: string[]` + `todayGirlPrompt?: string`
+
+### 7.1 画像段（`todayGirl`）
 
 - `runtime.reply()` 里调 `deps.todayGirl?.describe([...pending])`（**只取本批 `pending`**，被 @ 的人不算——与「触发=第一次发言」同口径），放进 `ReplyContext` 新字段。`records` 是模型窗口，会带出前几批的人，不用。
 - `buildSystemPrompt` 新增独立段落（位置：记忆之后、materials 之前）：
@@ -133,6 +135,17 @@ export function parseQuota(raw: string): QuotaSlot[];   // "08:00-12:00:3,12:00-
 - 无档案则整段消失。
 - **不进 decider**（`gate.buildState` 结构性读不到），**不进记忆**（`memory.learn` 只读 `ChatRecord`）。
 - 已知残余：模型把画像复述进回复后，该回复会进历史/记忆——虚构声明是缓解，不消除。
+
+### 7.2 功能说明段（`todayGirlPrompt`，`TODAY_GIRL_PROMPT`）
+
+动机：模型原先完全不知道这个功能存在，被问「这是什么图 / 谁画的 / 为什么发我」只能瞎猜。
+
+- `TodayGirl.activeIn(groupId)`：`TODAY_GIRL_ENABLED` 与生效群（`TODAY_GIRL_GROUPS` 空则回退 `BOT_GROUPS`）判定的**唯一来源**；`handle()` 与 `runtime.reply()` 都调它，`handle` 不再单独查 `enabled`。
+- `runtime.reply()`：`session.scope === "group" && target.groupId !== undefined && activeIn(groupId)` 时传 `config.todayGirl.prompt`。**私聊不注入**（功能只作用于群）；**强制生图轮（`forcedImage`）不注入**——那轮被要求「只画图、不写正文」，塞「会出图发到群里」的机制说明会诱导它写解释。
+- **与本批 `pending` 的画像段相互独立**：即使本批没人拿到画像，只要该群启用就注入，否则「模型知道有这个机制」这件事只在恰好有人领到画像时才成立。
+- 内置默认 `DEFAULT_TODAY_GIRL_PROMPT` 只给事实 + 与画像段同措辞的护栏（「纯属虚构，不是对方的真实外貌或身份，不得据此断言或调侃其外貌/身份」），**不写行为指令**——本项目约定内置提示词只给事实，写规则模型会照抄。
+- `buildSystemPrompt` 中位置：记忆段之后、「一日画像」段之前。
+- 同样**不进 decider / 不进记忆**（`todayGirlPrompt` 只在 `ReplyContext` 里，`ChatRecord` 不加字段）。
 
 ## 8. 导演扩展：`src/gen/director.ts`（隔离，不动现有两条路径）
 
@@ -157,6 +170,7 @@ export function parseQuota(raw: string): QuotaSlot[];   // "08:00-12:00:3,12:00-
 | `TODAY_GIRL_DIR` | `data/today-girl` | 重启 | 档案目录 |
 | `TODAY_GIRL_TAG_DIR` | `assets/today-girl-v8` | 重启 | 标签库目录（启动装载） |
 | `TODAY_GIRL_DIRECTOR_PROMPT` | （内置默认） | 热 | 今日女友专用导演 system 提示词；留空用内置四段默认 |
+| `TODAY_GIRL_PROMPT` | （内置默认） | 热 | 给回复模型看的功能说明；按群注入（私聊与强制生图轮不注入） |
 
 均为「相对 cwd」。
 
@@ -181,7 +195,7 @@ export function parseQuota(raw: string): QuotaSlot[];   // "08:00-12:00:3,12:00-
 - `archive`：首读写、损坏归档、隔日文件清理、启动只加载当日文件、配额按时段起点为键（热重载改时段后计数不错位）、超限返回 false。
 - `today-girl`：同人跨群并发只发一份（in-flight claim）、04:00 后读路径轮转（昨日档案不拦人）、配额耗尽不再触发。
 - `gen-director.test.ts` 扩展：旧调用点 user 文本逐字节不变；带 `tags`+`negative` 时走独立模板；`buildFallbackPrompt` 新旧参数。
-- `reply.test.ts` 扩展：`todayGirl` 段落在场/缺席；虚构声明在场；截断生效；只取 `pending`。
+- `reply.test.ts` 扩展：`todayGirl` 段落在场/缺席；虚构声明在场；截断生效；只取 `pending`；`todayGirlPrompt` 在场/缺席。
 
 ## 12. 文档
 

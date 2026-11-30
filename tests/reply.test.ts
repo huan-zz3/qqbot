@@ -167,6 +167,27 @@ test("system prompt injects the today-girl portrait only when present", () => {
   );
 });
 
+// 今日女友机制说明：配置了就注入（即使本批没有画像）；缺省整段消失。
+test("system prompt injects the today-girl prompt only when provided", () => {
+  const base = {
+    scope: "group" as const,
+    sessionLabel: "测试群",
+    botName: "小猫",
+    personaIdentity: "",
+    personaRules: "",
+    records: [],
+    pending: new Set<never>(),
+    stickers: [],
+    memories: [],
+    now: Date.now(),
+  };
+  const text = "功能说明（测试用）。";
+  const withPrompt = buildSystemPrompt({ ...base, todayGirlPrompt: text }, []);
+  assert.ok(withPrompt.includes(text));
+  // includes 取反而非 new RegExp(text)：全角字符虽非正则元字符，但将来改成半角括号就会静默变元字符。
+  assert.ok(!buildSystemPrompt(base, []).includes(text));
+});
+
 // 工具协作机制只在真挂了其它工具时才提，且是陈述机制而非行为规则；不点名具体工具（send_client 也可能单独挂）。
 test("system prompt states the terminal-tool mechanism only when other tools are mounted", () => {
   const ctx = {

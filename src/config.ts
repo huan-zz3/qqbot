@@ -213,6 +213,11 @@ export function buildConfig() {
   // GEN_PROMPT 未配置时给模型的生图工具说明；只交代事实，不诱导使用。
   const DEFAULT_GEN_PROMPT = "你可以调用 generate_image 画图。参数：style（风格名，取值见本工具的 style 枚举）、prompt（完整的中文画面描述）、reference（可选，上下文里有参考图时传编号，取值来自提示词里的图片清单）。生成的图片会随你下一次 send_reply 的文字一起发出；同一次回复最多生成一张。";
 
+  // TODAY_GIRL_PROMPT 未配置时告诉回复模型这个功能的存在与产物来历（今日女友启用时按群注入）。
+  // 只给事实 + 护栏（护栏措辞与 buildSystemPrompt 的画像段先例一致），不写行为指令——模型会照抄规则。
+  const DEFAULT_TODAY_GIRL_PROMPT =
+    "这个群开启了「今日女友」：群友当天第一次发言时，系统会用标签库随机生成一份虚构的人物画像并出图发到群里；本批有人当天首次发言时，那份画像会以「今天的一日画像」段落出现在本提示词里。画像由系统随机拼出，纯属虚构，不是对方的真实外貌或身份，不得据此断言或调侃其外貌/身份。";
+
   // GEN_DIRECTOR_PROMPT 未配置时的导演 LLM 系统提示词：只做风格注入与英文化。
   const DEFAULT_DIRECTOR_PROMPT = "你是绘图提示词的改写器。输入包含一份风格要求和一段中文画面描述（可能附一张参考图）。把它们合并成一段英文绘图提示词：保留画面主体、构图、动作与关键细节，并落实风格要求。只输出这一段英文提示词，不要解释、不要引号、不要 Markdown、不要中文。";
 
@@ -588,6 +593,8 @@ export function buildConfig() {
       tagDir: str("TODAY_GIRL_TAG_DIR", "assets/today-girl-v8"),
       // 今日女友专用导演 system 提示词；留空用内置四段默认（director.ts 里回退常量）。
       directorPrompt: str("TODAY_GIRL_DIRECTOR_PROMPT"),
+      // 给回复模型看的功能说明；留空用内置默认（配置了就在生效群里注入 system prompt）。
+      prompt: str("TODAY_GIRL_PROMPT", DEFAULT_TODAY_GIRL_PROMPT),
     },
     // 长期记忆（按 QQ 号，群/私聊分开）。学习只发生在 bot 实际回复后，范围为该次回复的触发批。
     memory: {

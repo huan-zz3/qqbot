@@ -102,7 +102,7 @@ export type RuntimeDeps = {
   handoff?: ModerationHandoff | undefined;
   imageGen?: { client: ImageGenClient; styles: StyleBook }; // 生图后端与风格库；缺省则不挂 generate_image
   // 今日女友：当日首发言触发生图；缺少则功能停用。也用于给回复模型注入当日的「一日画像」。
-  todayGirl?: Pick<TodayGirl, "handle" | "describe"> | undefined;
+  todayGirl?: Pick<TodayGirl, "handle" | "describe" | "activeIn"> | undefined;
 };
 
 // 管理员私聊指令 → 目标开关状态。
@@ -707,6 +707,16 @@ export class ChatRuntime {
           stickers: this.deps.stickers?.list() ?? [],
           memories: this.deps.memory?.describe(records) ?? [],
           todayGirl: this.deps.todayGirl?.describe(pending) ?? [],
+          todayGirlPrompt:
+            // 只在非强制的群聊回复里交代机制：强制生图轮被要求「只画图、不写正文」，
+            // 再塞一段「会出图发群里」的功能说明可能诱导它再画一张或写解释；画像段同理保持原状（属既有行为）。
+            // activeIn 自带 enabled 检查；私聊不注入（今日女友只作用于群）。
+            !forcedImage &&
+            session.scope === "group" &&
+            session.target.groupId !== undefined &&
+            this.deps.todayGirl?.activeIn(session.target.groupId)
+              ? config.todayGirl.prompt
+              : undefined,
           now: Date.now(),
           filesEnabled: !forcedImage && this.deps.materials !== undefined,
           materials: materials.text || undefined,

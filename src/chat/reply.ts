@@ -39,6 +39,8 @@ export type ReplyContext = {
   memories: string[]; // 与聊天相关的长期记忆
   /** 本批发言人当日的「一日画像」行（today-girl 产物）；空则不注入该段。 */
   todayGirl?: string[];
+  /** 今日女友的机制说明（本群启用时才有）；空则整段消失。 */
+  todayGirlPrompt?: string;
   now: number; // 当前时间戳（毫秒）
   filesEnabled?: boolean; // 是否启用了压缩包能力（影响 opencode 提示词里是否说明压缩包）
   materials?: string; // 本批压缩包解压清单（目录 + 文件清单 + 护栏）；空则不注入该段
@@ -99,6 +101,10 @@ export function buildSystemPrompt(ctx: ReplyContext, toolNames: string[], search
   }
   if (ctx.memories.length > 0) {
     lines.push("", "你记得的关于他们的事：", ...ctx.memories.map((memory) => `- ${memory}`), "");
+  }
+  if (ctx.todayGirlPrompt) {
+    // 功能说明：即使本批没有人拿到画像，也要让模型知道这个机制存在（否则被问起会瞎猜）。
+    lines.push("", ctx.todayGirlPrompt);
   }
   if (ctx.todayGirl && ctx.todayGirl.length > 0) {
     lines.push(
