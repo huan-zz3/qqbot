@@ -47,6 +47,7 @@ import {
 import type { MessageEvent, Segment } from "../napcat/types.js";
 import type { AgentClient } from "../agent-client/types.js";
 import type { OpenCodeAgent } from "../opencode/agent.js";
+import type { TodayGirl } from "../today-girl/today-girl.js";
 import type { McpSearch } from "../search/mcp-search.js";
 import { archiveKindOf, type ArchiveRequest } from "./archive.js";
 import { banUser, bannedIds, formatBanList, parseBanCommand, unbanUser, type BanCommand } from "./bans.js";
@@ -100,6 +101,8 @@ export type RuntimeDeps = {
   // 群管理处理过的消息信号；一批里若有命中者则跳过整批 AI 回复。群管理未启用该项时为 undefined。
   handoff?: ModerationHandoff | undefined;
   imageGen?: { client: ImageGenClient; styles: StyleBook }; // 生图后端与风格库；缺省则不挂 generate_image
+  // 今日女友：当日首发言触发生图；缺少则功能停用。也用于给回复模型注入当日的「一日画像」。
+  todayGirl?: Pick<TodayGirl, "handle" | "describe"> | undefined;
 };
 
 // 管理员私聊指令 → 目标开关状态。
@@ -198,6 +201,9 @@ export class ChatRuntime {
     // 只响应白名单内的群聊 / 私聊（BOT_GROUPS / BOT_PRIVATE_USERS）。
     if (scope === "group" && !config.bot.groups.has(event.group_id ?? 0)) return;
     if (scope === "private" && !config.bot.privateUsers.has(event.user_id)) return;
+
+    // 今日女友：当日首发言触发（纯图片/表情包也算发言，故放在文本渲染与空文本早退之前）。
+    this.deps.todayGirl?.handle(event);
 
     const groupId = scope === "group" ? event.group_id : undefined;
     const senderName = event.sender?.card || event.sender?.nickname || String(event.user_id);
@@ -700,6 +706,7 @@ export class ChatRuntime {
           pending,
           stickers: this.deps.stickers?.list() ?? [],
           memories: this.deps.memory?.describe(records) ?? [],
+          todayGirl: this.deps.todayGirl?.describe(pending) ?? [],
           now: Date.now(),
           filesEnabled: !forcedImage && this.deps.materials !== undefined,
           materials: materials.text || undefined,

@@ -29,6 +29,7 @@ import { takeEnvWarnings } from "./env-file.js";
 import { CronExecutor } from "./exec/cron-exec.js";
 import { ImageGenClient } from "./gen/client.js";
 import { loadStyles } from "./gen/styles.js";
+import { loadTagLibrary } from "./gen/tags.js";
 import { DEEPSEEK_MODEL, completeJson } from "./llm/deepseek.js";
 import { VISION_MODEL, describeImage } from "./llm/vision.js";
 import { logger } from "./logger.js";
@@ -41,6 +42,10 @@ import { parseDirs, type DirEntry } from "./opencode/dirs.js";
 import { installProxy } from "./proxy.js";
 import { ScheduledMessenger } from "./schedule/scheduler.js";
 import { McpSearch } from "./search/mcp-search.js";
+import { openArchive } from "./today-girl/archive.js";
+import { dayKey } from "./today-girl/day.js";
+import { parseQuota } from "./today-girl/quota.js";
+import { TodayGirl } from "./today-girl/today-girl.js";
 import { Welcome } from "./welcome/welcome.js";
 
 async function main(): Promise<void> {
@@ -276,6 +281,68 @@ async function main(): Promise<void> {
   } else {
     logger.info("gen=off（GEN_ENABLED=false）");
   }
+  // 今日女友：独立旁路。复用生图后端与风格库；启用时逐项校验，任一不满足即退出，
+  // 绝不静默不触发（配额语法、风格名、配方、标签库都需要文件/目录存在才能确认）。
+  let todayGirl: TodayGirl | undefined;
+  let todayGirlLog = "off";
+  if (config.todayGirl.enabled) {
+    if (!imageGen) {
+      logger.error("TODAY_GIRL_ENABLED=true 但生图后端未创建（GEN_ENABLED 应为 true）");
+      process.exit(1);
+    }
+    let slots: ReturnType<typeof parseQuota>;
+    try {
+      slots = parseQuota(config.todayGirl.quota);
+    } catch (error) {
+      logger.error(`TODAY_GIRL_QUOTA 解析失败：${(error as Error).message}`);
+      process.exit(1);
+    }
+    if (!slots.some((slot) => slot.count > 0)) {
+      logger.error(`TODAY_GIRL_QUOTA 至少要有一个 count>0 的时段（当前 ${JSON.stringify(config.todayGirl.quota)}）`);
+      process.exit(1);
+    }
+    const styleNames = imageGen.styles.names();
+    const badStyles = config.todayGirl.styles.filter((name) => !styleNames.includes(name));
+    if (badStyles.length > 0) {
+      logger.error(
+        `TODAY_GIRL_STYLES 含不在风格目录里的值：${badStyles.join("、")}（可用：${styleNames.join("、")}）`,
+      );
+      process.exit(1);
+    }
+    // 标签库只装载一次，配方校验复用它。
+    let tags: ReturnType<typeof loadTagLibrary>;
+    try {
+      tags = loadTagLibrary(config.todayGirl.tagDir);
+    } catch (error) {
+      logger.error(`TODAY_GIRL_TAG_DIR=${config.todayGirl.tagDir} 标签库装载失败：${(error as Error).message}`);
+      process.exit(1);
+    }
+    const recipes = tags.recipes();
+    const badRecipes = config.todayGirl.recipes.filter((recipe) => !recipes.includes(recipe as (typeof recipes)[number]));
+    if (badRecipes.length > 0) {
+      logger.error(
+        `TODAY_GIRL_RECIPES 含标签库里不存在的配方：${badRecipes.join("、")}（可用：${recipes.join("、")}）`,
+      );
+      process.exit(1);
+    }
+    const tgGroups = config.todayGirl.groups.size > 0 ? config.todayGirl.groups : config.bot.groups;
+    if (tgGroups.size === 0) {
+      logger.error("TODAY_GIRL_ENABLED=true 但没有任何生效群（TODAY_GIRL_GROUPS 与 BOT_GROUPS 都为空）");
+      process.exit(1);
+    }
+    let archive: ReturnType<typeof openArchive>;
+    try {
+      archive = openArchive(config.todayGirl.dir, dayKey(Date.now(), config.todayGirl.dayStartHour));
+    } catch (error) {
+      // dayKey 对非法切日点抛 RangeError；config-validate 已挡，这里兜底。
+      logger.error(`TODAY_GIRL_DAY_START_HOUR=${config.todayGirl.dayStartHour} 无法计算日切：${(error as Error).message}`);
+      process.exit(1);
+    }
+    todayGirl = new TodayGirl({ client, power, imageGen, tags, archive });
+    // 风格数：TODAY_GIRL_STYLES 为空时运行期回退默认风格（GEN_DEFAULT_STYLE 或风格库首项），记 1。
+    const styleCount = config.todayGirl.styles.length > 0 ? config.todayGirl.styles.length : 1;
+    todayGirlLog = `on(${tgGroups.size}群[${[...tgGroups].join(",")}], slots=${slots.length}, styles=${styleCount}, recipes=${recipes.join("/")}, tag_recipes=${recipes.length}, dir=${config.todayGirl.dir})`;
+  }
   runtime = new ChatRuntime({
     client,
     decider,
@@ -289,6 +356,7 @@ async function main(): Promise<void> {
     power,
     handoff,
     imageGen,
+    todayGirl,
   });
   // 群管理依赖 decider；启用了却没有 decider 时明确告警，而不是静默失效。
   if (config.moderation.enabled) {
@@ -419,7 +487,7 @@ async function main(): Promise<void> {
     ? `on(${config.welcome.image.style || "default"}, min=${config.welcome.image.minIntervalMs})`
     : "off";
   logger.info(
-    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} model=${DEEPSEEK_MODEL} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} force_reply=${forceReply} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} welcome_image=${welcomeImage} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} power=${power.on ? "on" : "off"}`,
+    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} model=${DEEPSEEK_MODEL} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} force_reply=${forceReply} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} welcome_image=${welcomeImage} today_girl=${todayGirlLog} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} power=${power.on ? "on" : "off"}`,
   );
 
   client.connect();

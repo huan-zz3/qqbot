@@ -247,6 +247,34 @@ test("stickers are described before decider sees them and can be sent back", asy
   assert.deepEqual(sent[1]!.message, [{ type: "image", data: { file: "base64://R0lG", sub_type: 1 } }]);
 });
 
+// 今日女友：handle 在文本渲染与空文本早退之前调用（空正文消息也算一次发言）；
+// describe 只在 gate 判定要回复后、本批消息上被调用。
+test("today-girl handle runs before the empty-text early return; describe runs on reply", async () => {
+  const handled: unknown[] = [];
+  const described: unknown[] = [];
+  const { runtime } = setup(async () => ({ should_reply: 0.9, addressed: 0.9 }), ["在的"]);
+  (runtime as unknown as { deps: { todayGirl: unknown } }).deps.todayGirl = {
+    handle: (event: unknown) => handled.push(event),
+    describe: (records: unknown) => {
+      described.push(records);
+      return [];
+    },
+  };
+
+  // 只有空文本段：renderSegments 结果为空，会在组装记录前早退。
+  runtime.handle(groupMessage(""));
+  assert.equal(handled.length, 1);
+  assert.equal(described.length, 0);
+
+  runtime.handle(groupMessage("在吗"));
+  await wait(2000);
+  assert.equal(handled.length, 2);
+  // 回复路径上被调用一次，入参是本批消息。
+  assert.equal(described.length, 1);
+  const batch = described[0] as Set<{ userId: number; name: string; fromBot: boolean }>;
+  assert.deepEqual([...batch].map((record) => record.userId), [7]);
+});
+
 // 私聊白名单：43 不在 BOT_PRIVATE_USERS（只有 42），消息直接丢弃；
 // 只有 42 的消息会被判断，回复目标是 { userId: 42 }。
 test("private chat only answers whitelisted users", async () => {

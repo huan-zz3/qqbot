@@ -429,6 +429,46 @@ anime.md：
 
 `WELCOME_ENABLED=true` 时，`WELCOME_GROUPS` / `WELCOME_TEXT` 任一为空都会在**启动时报错退出**，避免静默不发。`WELCOME_IMAGE_ENABLED=true` 但没有开 `WELCOME_ENABLED` / `GEN_ENABLED`，或头像模板不含 `{qq}`，同样启动报错退出。
 
+## 今日女友（可选）
+
+每天，**按人**发放一次虚构的「今日女友」画像：
+
+- 某人在生效群里**当天第一条**发言时触发；同一天同一个人只拿一份（跨群去重），同一群不同人各自算。
+- 用「女性人物描述标签库 v8」（`assets/today-girl-v8/`）随机采出**英文标签 / 中文描述 / negative**，连同随机风格一起交给导演 LLM 改写成生图提示词 → 出图 → 群里 `@` 该群友发一条「配文 + 图」。
+- 同时记一条**当日档案**（文字，不存图）。本批发言人里有当日档案的人，其画像会以「一日虚构画像」的段落注入**回复模型**的提示词（不进 decider、不进长期记忆）。
+
+它与聊天流程独立：不走 decider / DeepSeek 判断，也不写入会话历史或长期记忆；受管理员 `/启动` `/停止` 约束。
+
+配额按「**每个群 × 每个时段**」发放，各群数额相同、由 `.env` 自定义：
+
+```
+TODAY_GIRL_QUOTA=08:00-12:00:2,12:00-18:00:3,18:00-23:00:2
+```
+
+语法 `HH:MM-HH:MM:COUNT`，英文逗号分隔；时段必须**按序、不重叠**、都在 `00:00–24:00` 内（终点可写 `24:00`）；不在任何时段的分钟不发放。配额是「该群该时段的**发放尝试次数**上限」：预扣不回滚，出图失败/队列满会消耗一次名额，此人之后仍可再次触发。
+
+「日」的边界：时区固定 `Asia/Shanghai`，`TODAY_GIRL_DAY_START_HOUR`（默认 `4`）是切日点，**北京时间 04:00 之前算前一天**。04:00 后第一条消息到达时才清零配额与档案（惰性轮转，不是定时任务）；允许时段跨越 04:00（如 `02:00-06:00`），那会在时段中途清零配额，属既定语义。写档案前会把 `data/today-girl/` 下非当日的 `.json` 删掉，隔日即删，不依赖定时器。**过期触发会被丢弃**：若一条消息在 03:59 进入处理、04:00 后才执行，它的切日键已过期，不会倒退轮转档案，也不会发放。
+
+与入群欢迎图的差异：不下载头像、不用参考图（画面完全由标签库 + 风格决定），因此不受 `GEN_DIRECTOR_BASE_URL` 的带图限制；有配额、有档案、会注入回复模型上下文；出图/发送失败同样只记日志、不发兜底文本。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `TODAY_GIRL_ENABLED` | false | 总开关；改后需重启 |
+| `TODAY_GIRL_GROUPS` | 空 | 生效群号，逗号分隔；留空回退 `BOT_GROUPS`；必须都在 `BOT_GROUPS` 内 |
+| `TODAY_GIRL_DAY_START_HOUR` | 4 | 切日点（0–23 整数）；改后需重启 |
+| `TODAY_GIRL_QUOTA` | 空 | 配额时段，见上；启用时必填 |
+| `TODAY_GIRL_STYLES` | 空 | 风格名列表（逗号/空白分隔，**不支持 `\|`**），每次随机取一；留空用 `GEN_DEFAULT_STYLE`，再空则用风格库首项；每项必须在风格库 |
+| `TODAY_GIRL_RECIPES` | `photo` | 配方列表（`photo` / `portrait` / `fullbody` / `scene`），每次随机取一 |
+| `TODAY_GIRL_TEXT` | 今日份的女友，只此一日～ | 配文；留空或全空白则只发图（仍带 `@`）；热生效 |
+| `TODAY_GIRL_NOTE_MAX_CHARS` | 300 | 注入回复模型的画像截断字符数；热生效 |
+| `TODAY_GIRL_DIR` | `data/today-girl` | 档案目录（相对 cwd）；改后需重启 |
+| `TODAY_GIRL_TAG_DIR` | `assets/today-girl-v8` | 标签库目录（相对 cwd，启动装载）；改后需重启 |
+| `TODAY_GIRL_DIRECTOR_PROMPT` | （内置默认） | 今日女友专用导演 system 提示词；留空用内置默认，**不影响** `GEN_DIRECTOR_PROMPT` 与既有生图/欢迎图路径 |
+
+`TODAY_GIRL_ENABLED=true` 时，以下任一不满足都会在**启动时报错退出**：`GEN_ENABLED=false`、配额为空或非法或无正配额、任一风格不在风格库、任一配方不在四配方内、生效群为空或含 `BOT_GROUPS` 外的群、切日点非 0–23 整数、`TODAY_GIRL_NOTE_MAX_CHARS` 非正、标签库装载失败。
+
+标签库 `assets/today-girl-v8/` 是数据留档（`library_v8/` 下 51 个 CSV，其中 `00_目录.csv` 只看索引、不参与采样，参与采样的是 50 个轴 CSV；另有 `axes.json` + `conflicts.csv` + `blockers.csv` + `zh_fix.csv`，UTF-8 BOM），采样器是 `src/gen/tags.ts`（TypeScript 复刻，原 Python 脚本不随仓库分发）。采样只用 `轴 / 子类 / 标签 / 中文译名 / 审美` 五列，`是否废弃=是` 的行同样进池，`档位=explicit` 照原脚本过滤（库内 0 行）；`negative` 不会传给生图 API（端点只收 `prompt`），只作为「需要避免」交给导演融合进正向提示词；随机数与原脚本不同（mulberry32 vs MT19937），**同 seed 结果不一致**，seed 只保证本实现内部可复现；有意偏差：`background`（photo/fullbody）与 `interaction`（scene）概率置 0，让出图保持单人、背景干净。运行时按 `TODAY_GIRL_TAG_DIR` 从**进程工作目录**读取，生产是 `dist/qqbot` 单文件 + `deploy/qqbot.service` 的 `WorkingDirectory`，所以更新标签库 = 拉仓库 + 重启。
+
 ## 定时群发（可选）
 
 按一条 cron 表达式，在到点时向一组指定的群各发一条**固定的纯文本**消息，不需要任何指令。它与聊天流程完全独立：不经过 decider / DeepSeek，也不写入会话历史或长期记忆。

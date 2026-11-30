@@ -1,0 +1,12 @@
+﻿轴,角色,子类,标签,中文译名,使用量,是否废弃,层级,档位,审美,审美理由,原小类,冲突,标签页
+hair_state,add,,floating_hair,飘逸长发,191183,,core,normal,weak,飘逸发，动态易崩,头发基础,,https://tags.latent.moe/zh-CN/t/floating_hair
+hair_state,add,,hair_spread_out,散发,46728,,core,normal,weak,散发，可,头发基础,,https://tags.latent.moe/zh-CN/t/hair_spread_out
+hair_state,add,,wet_hair,湿发,20202,,core,normal,weak,湿发，可用但易出油腻感,头发基础,,https://tags.latent.moe/zh-CN/t/wet_hair
+hair_state,add,,loose_hair_strand,散发,10380,,core,normal,good,自然碎发，写实加分,头发基础,,https://tags.latent.moe/zh-CN/t/loose_hair_strand
+hair_state,add,,naturally_detached_hair,自然垂落的侧发,1631,,mid,normal,good,自然垂落侧发,头发基础,,https://tags.latent.moe/zh-CN/t/naturally_detached_hair
+hair_state,add,,heart-shaped_hair,心形发型,1224,,mid,normal,ok,,头发基础,,https://tags.latent.moe/zh-CN/t/heart-shaped_hair
+hair_state,add,,hair_around_ear,挂耳发,530,,mid,normal,good,挂耳发，东亚高频,头发基础,,https://tags.latent.moe/zh-CN/t/hair_around_ear
+hair_state,add,,hair_hanging_down,垂发,333,,tail,normal,good,垂发,头发基础,,https://tags.latent.moe/zh-CN/t/hair_hanging_down
+hair_state,add,,playing_with_hair,玩弄头发,287,,tail,normal,weak,玩发（动作向）,头发基础,,https://tags.latent.moe/zh-CN/t/playing_with_hair
+hair_state,add,,ribbon_hair,缎带发型,91,,tail,normal,good,缎带扎发,头发基础,,https://tags.latent.moe/zh-CN/t/ribbon_hair
+hair_state,add,,hair_around_neck,颈部周围的头发,15,,tail,normal,weak,颈周发,头发基础,,https://tags.latent.moe/zh-CN/t/hair_around_neck

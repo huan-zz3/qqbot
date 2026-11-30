@@ -125,6 +125,48 @@ test("system prompt lists stickers without prescribing style", () => {
   assert.doesNotMatch(prompt, /都由你自己判断/);
 });
 
+// 今日女友的「一日画像」：有内容时在系统提示词里独立成段并带虚构声明；空/缺省时整段消失；
+// 画像只进 system 提示词，聊天记录（buildTranscript）不受影响。
+test("system prompt injects the today-girl portrait only when present", () => {
+  const base = {
+    scope: "group" as const,
+    sessionLabel: "测试群",
+    botName: "小猫",
+    personaIdentity: "",
+    personaRules: "",
+    records: [],
+    pending: new Set<never>(),
+    stickers: [],
+    memories: [],
+    now: Date.now(),
+  };
+  const line = "- 小明（QQ 12345）：风格 s1；画像：一位身材纤细，白皙肌肤，黑发长直发的东方女性。";
+  const withPortrait = buildSystemPrompt({ ...base, todayGirl: [line] }, []);
+  assert.match(withPortrait, /今天的「一日画像」/);
+  assert.match(withPortrait, /纯属虚构/);
+  assert.ok(withPortrait.includes(line));
+  // 位置：记忆段之后、materials 之前（这里以材料段作为后界）。
+  const withMaterials = buildSystemPrompt({ ...base, todayGirl: [line], materials: "压缩包清单（测试用）" }, []);
+  assert.ok(withMaterials.indexOf(line) < withMaterials.indexOf("压缩包清单（测试用）"));
+
+  for (const prompt of [buildSystemPrompt({ ...base, todayGirl: [] }, []), buildSystemPrompt(base, [])]) {
+    assert.doesNotMatch(prompt, /一日画像/);
+  }
+
+  // 画像不改变聊天记录：同一批记录，带与不带 todayGirl 的 transcript 逐字节一致。
+  const transcriptCtx = {
+    ...base,
+    records: [
+      { messageId: 1, userId: 12345, name: "小明", text: "你好", time: Date.UTC(2026, 8, 21, 3, 0), fromBot: false, atBot: true, replyToBot: false, mentionsBot: true },
+    ],
+    pending: new Set<never>(),
+  };
+  assert.equal(
+    buildTranscript({ ...transcriptCtx, todayGirl: [line] }),
+    buildTranscript(transcriptCtx),
+  );
+});
+
 // 工具协作机制只在真挂了其它工具时才提，且是陈述机制而非行为规则；不点名具体工具（send_client 也可能单独挂）。
 test("system prompt states the terminal-tool mechanism only when other tools are mounted", () => {
   const ctx = {

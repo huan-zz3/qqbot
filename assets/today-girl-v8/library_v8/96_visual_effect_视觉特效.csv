@@ -1,0 +1,4 @@
+﻿轴,角色,子类,标签,中文译名,使用量,是否废弃,层级,档位,审美,审美理由,原小类,冲突,标签页
+visual_effect,add,,lens_flare,镜头光晕,50083,,core,normal,weak,镜头光晕,技法与媒介,,https://tags.latent.moe/zh-CN/t/lens_flare
+visual_effect,add,,motion_blur,动态模糊,34501,,core,normal,weak,动态模糊,技法与媒介,,https://tags.latent.moe/zh-CN/t/motion_blur
+visual_effect,add,,bokeh,背景虚化,10653,,core,normal,good,焦外虚化，人像质感,技法与媒介,,https://tags.latent.moe/zh-CN/t/bokeh

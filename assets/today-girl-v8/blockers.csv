@@ -1,0 +1,15 @@
+﻿触发标签,禁用轴,说明
+bald,hair_color,光头无发色
+bald_female,hair_color,光头无发色
+bald_female,hair_style,光头无发型
+bald_female,hair_length,光头无发长
+bald,hair_style,光头无发型
+bald,hair_length,光头无发长
+sleeping,gaze,睡眠中无视线
+sleeping,expression,睡眠中表情单一
+mask,expression,口罩遮住表情
+surgical_mask,expression,口罩遮住表情
+blindfold,gaze,蒙眼无视线
+blindfold,eye_color,蒙眼看不到瞳色
+blindfold,eye_shape,蒙眼看不到眼型
+no_humans,pose,无人物无姿态

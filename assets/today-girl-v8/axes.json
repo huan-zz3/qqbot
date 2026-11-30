@@ -1,0 +1,452 @@
+[
+  {
+    "axis": "body_type",
+    "layer": "L1",
+    "cn": "体型",
+    "question": "她的身材属于哪一档？",
+    "template": "{v}",
+    "count": 10,
+    "file": "library_v8/10_body_type_体型.csv"
+  },
+  {
+    "axis": "bust",
+    "layer": "L1",
+    "cn": "胸围",
+    "question": "胸部是什么尺寸？",
+    "template": "{v}",
+    "count": 5,
+    "file": "library_v8/11_bust_胸围.csv"
+  },
+  {
+    "axis": "proportion",
+    "layer": "L1",
+    "cn": "身材比例",
+    "question": "身高与四肢比例如何？",
+    "template": "{v}",
+    "count": 8,
+    "file": "library_v8/12_proportion_身材比例.csv"
+  },
+  {
+    "axis": "skin_tone",
+    "layer": "L1",
+    "cn": "肤色",
+    "question": "她的皮肤是什么色泽？",
+    "template": "{v}",
+    "count": 14,
+    "file": "library_v8/13_skin_tone_肤色.csv"
+  },
+  {
+    "axis": "face",
+    "layer": "L1",
+    "cn": "脸型",
+    "question": "她的脸是什么轮廓？",
+    "template": "{v}",
+    "count": 42,
+    "file": "library_v8/14_face_脸型.csv"
+  },
+  {
+    "axis": "eye_color",
+    "layer": "L1",
+    "cn": "瞳色",
+    "question": "她的眼珠是什么颜色？",
+    "template": "{v}",
+    "count": 11,
+    "file": "library_v8/20_eye_color_瞳色.csv"
+  },
+  {
+    "axis": "eye_shape",
+    "layer": "L1",
+    "cn": "眼型",
+    "question": "眼睛是什么形状？",
+    "template": "{v}",
+    "count": 13,
+    "file": "library_v8/21_eye_shape_眼型.csv"
+  },
+  {
+    "axis": "eye_open",
+    "layer": "L1",
+    "cn": "眼睛开合",
+    "question": "眼睛是睁是闭？",
+    "template": "{v}",
+    "count": 4,
+    "file": "library_v8/22_eye_open_眼睛开合.csv"
+  },
+  {
+    "axis": "hair_length",
+    "layer": "L1",
+    "cn": "发长",
+    "question": "头发多长？",
+    "template": "{v}",
+    "count": 6,
+    "file": "library_v8/30_hair_length_发长.csv"
+  },
+  {
+    "axis": "hair_style",
+    "layer": "L1",
+    "cn": "发型",
+    "question": "头发是什么形状？",
+    "template": "{v}",
+    "count": 104,
+    "file": "library_v8/31_hair_style_发型.csv"
+  },
+  {
+    "axis": "hair_color",
+    "layer": "L1",
+    "cn": "发色",
+    "question": "头发什么颜色？",
+    "template": "{v}",
+    "count": 11,
+    "file": "library_v8/32_hair_color_发色.csv"
+  },
+  {
+    "axis": "outfit_set",
+    "layer": "L1",
+    "cn": "成套服装",
+    "question": "她穿的是哪一套？",
+    "template": "身着{v}",
+    "count": 15,
+    "file": "library_v8/40_outfit_set_成套服装.csv"
+  },
+  {
+    "axis": "tops",
+    "layer": "L1",
+    "cn": "上装",
+    "question": "上身那件衣服是什么？",
+    "template": "上身穿{v}",
+    "count": 60,
+    "file": "library_v8/41_tops_上装.csv"
+  },
+  {
+    "axis": "bottoms",
+    "layer": "L1",
+    "cn": "下装",
+    "question": "下身那件是什么？",
+    "template": "下身穿{v}",
+    "count": 12,
+    "file": "library_v8/42_bottoms_下装.csv"
+  },
+  {
+    "axis": "underwear",
+    "layer": "L1",
+    "cn": "内衣泳装",
+    "question": "内层穿什么？",
+    "template": "{v}",
+    "count": 11,
+    "file": "library_v8/43_underwear_内衣泳装.csv"
+  },
+  {
+    "axis": "shoes",
+    "layer": "L1",
+    "cn": "鞋履",
+    "question": "脚上穿什么？",
+    "template": "脚穿{v}",
+    "count": 23,
+    "file": "library_v8/44_shoes_鞋履.csv"
+  },
+  {
+    "axis": "pose",
+    "layer": "L1",
+    "cn": "姿态",
+    "question": "身体是怎么摆的？",
+    "template": "{v}",
+    "count": 29,
+    "file": "library_v8/70_pose_姿态.csv"
+  },
+  {
+    "axis": "gaze",
+    "layer": "L1",
+    "cn": "视线",
+    "question": "她看向哪里？",
+    "template": "{v}",
+    "count": 18,
+    "file": "library_v8/71_gaze_视线.csv"
+  },
+  {
+    "axis": "expression",
+    "layer": "L1",
+    "cn": "表情",
+    "question": "脸上是什么神情？",
+    "template": "{v}",
+    "count": 35,
+    "file": "library_v8/72_expression_表情.csv"
+  },
+  {
+    "axis": "space",
+    "layer": "L1",
+    "cn": "空间",
+    "question": "她在什么地方？",
+    "template": "身处{v}",
+    "count": 71,
+    "file": "library_v8/80_space_空间.csv"
+  },
+  {
+    "axis": "shot",
+    "layer": "L1",
+    "cn": "景别",
+    "question": "取景到身体哪一段？",
+    "template": "{v}",
+    "count": 4,
+    "file": "library_v8/90_shot_景别.csv"
+  },
+  {
+    "axis": "camera",
+    "layer": "L1",
+    "cn": "机位",
+    "question": "相机从哪个角度看？",
+    "template": "{v}",
+    "count": 10,
+    "file": "library_v8/91_camera_机位.csv"
+  },
+  {
+    "axis": "art_style",
+    "layer": "L1",
+    "cn": "画风",
+    "question": "画面是什么画法或媒介？",
+    "template": "{v}",
+    "count": 16,
+    "file": "library_v8/92_art_style_画风.csv"
+  },
+  {
+    "axis": "fashion_style",
+    "layer": "L1",
+    "cn": "时尚风格",
+    "question": "整体穿着是什么取向？",
+    "template": "{v}",
+    "count": 26,
+    "file": "library_v8/89_fashion_style_时尚风格.csv"
+  },
+  {
+    "axis": "palette",
+    "layer": "L1",
+    "cn": "色调",
+    "question": "整体色彩倾向？",
+    "template": "{v}",
+    "count": 29,
+    "file": "library_v8/93_palette_色调.csv"
+  },
+  {
+    "axis": "sleeve",
+    "layer": "L2",
+    "cn": "袖型",
+    "question": "袖子是什么样式？",
+    "template": "{v}",
+    "count": 10,
+    "file": "library_v8/46_sleeve_袖型.csv"
+  },
+  {
+    "axis": "collar_type",
+    "layer": "L2",
+    "cn": "领型",
+    "question": "衣领是什么样式？",
+    "template": "{v}",
+    "count": 14,
+    "file": "library_v8/47_collar_type_领型.csv"
+  },
+  {
+    "axis": "accessories",
+    "layer": "L2",
+    "cn": "配饰",
+    "question": "佩戴了什么？",
+    "template": "{v}",
+    "count": 134,
+    "file": "library_v8/50_accessories_配饰.csv"
+  },
+  {
+    "axis": "pattern",
+    "layer": "L2",
+    "cn": "图案材质",
+    "question": "衣服上有什么图案？",
+    "template": "{v}",
+    "count": 84,
+    "file": "library_v8/51_pattern_图案材质.csv"
+  },
+  {
+    "axis": "legwear",
+    "layer": "L2",
+    "cn": "腿足穿着",
+    "question": "腿上穿了什么？",
+    "template": "腿上是{v}",
+    "count": 30,
+    "file": "library_v8/45_legwear_腿足穿着.csv"
+  },
+  {
+    "axis": "body_detail",
+    "layer": "L2",
+    "cn": "局部特征",
+    "question": "身上有什么细节？",
+    "template": "{v}",
+    "count": 9,
+    "file": "library_v8/60_body_detail_局部特征.csv"
+  },
+  {
+    "axis": "prop",
+    "layer": "L2",
+    "cn": "道具",
+    "question": "手里拿着什么？",
+    "template": "{v}",
+    "count": 39,
+    "file": "library_v8/77_prop_道具.csv"
+  },
+  {
+    "axis": "environment",
+    "layer": "L2",
+    "cn": "环境元素",
+    "question": "周围有什么？",
+    "template": "周围有{v}",
+    "count": 31,
+    "file": "library_v8/81_environment_环境元素.csv"
+  },
+  {
+    "axis": "lighting",
+    "layer": "L2",
+    "cn": "光照",
+    "question": "光线如何？",
+    "template": "{v}",
+    "count": 50,
+    "file": "library_v8/82_lighting_光照.csv"
+  },
+  {
+    "axis": "season",
+    "layer": "L2",
+    "cn": "季节节日",
+    "question": "什么季节或节日？",
+    "template": "{v}",
+    "count": 9,
+    "file": "library_v8/83_season_季节节日.csv"
+  },
+  {
+    "axis": "eye_feature",
+    "layer": "L2",
+    "cn": "眼部特征",
+    "question": "眼睛有什么特殊之处？",
+    "template": "{v}",
+    "count": 13,
+    "file": "library_v8/23_eye_feature_眼部特征.csv"
+  },
+  {
+    "axis": "hair_state",
+    "layer": "L2",
+    "cn": "头发状态",
+    "question": "头发处于什么状态？",
+    "template": "{v}",
+    "count": 11,
+    "file": "library_v8/33_hair_state_头发状态.csv"
+  },
+  {
+    "axis": "makeup",
+    "layer": "L2",
+    "cn": "妆容",
+    "question": "妆容如何？",
+    "template": "{v}",
+    "count": 33,
+    "file": "library_v8/61_makeup_妆容.csv"
+  },
+  {
+    "axis": "action",
+    "layer": "L2",
+    "cn": "动作",
+    "question": "她在做什么？",
+    "template": "{v}",
+    "count": 49,
+    "file": "library_v8/73_action_动作.csv"
+  },
+  {
+    "axis": "interaction",
+    "layer": "L2",
+    "cn": "互动",
+    "question": "与谁做了什么互动？",
+    "template": "{v}",
+    "count": 46,
+    "file": "library_v8/74_interaction_互动.csv"
+  },
+  {
+    "axis": "arm_position",
+    "layer": "L2",
+    "cn": "手臂位置",
+    "question": "手臂怎么放？",
+    "template": "{v}",
+    "count": 46,
+    "file": "library_v8/75_arm_position_手臂位置.csv"
+  },
+  {
+    "axis": "hand_gesture",
+    "layer": "L2",
+    "cn": "手势",
+    "question": "手比了什么？",
+    "template": "{v}",
+    "count": 5,
+    "file": "library_v8/76_hand_gesture_手势.csv"
+  },
+  {
+    "axis": "head_feature",
+    "layer": "L2",
+    "cn": "非人头部",
+    "question": "头部有什么非人特征？",
+    "template": "{v}",
+    "count": 0,
+    "file": "library_v8/35_head_feature_非人头部.csv"
+  },
+  {
+    "axis": "background",
+    "layer": "L2",
+    "cn": "背景底",
+    "question": "背景底色是什么？",
+    "template": "{v}",
+    "count": 45,
+    "file": "library_v8/84_background_背景底.csv"
+  },
+  {
+    "axis": "focus",
+    "layer": "L2",
+    "cn": "焦点",
+    "question": "焦点落在哪里？",
+    "template": "{v}",
+    "count": 3,
+    "file": "library_v8/95_focus_焦点.csv"
+  },
+  {
+    "axis": "visual_effect",
+    "layer": "L2",
+    "cn": "视觉特效",
+    "question": "画面有什么特效？",
+    "template": "{v}",
+    "count": 3,
+    "file": "library_v8/96_visual_effect_视觉特效.csv"
+  },
+  {
+    "axis": "format",
+    "layer": "L2",
+    "cn": "画幅",
+    "question": "画幅格式？",
+    "template": "{v}",
+    "count": 0,
+    "file": "library_v8/94_format_画幅.csv"
+  },
+  {
+    "axis": "exposure",
+    "layer": "L3",
+    "cn": "暴露度",
+    "question": "露出哪些部位？",
+    "template": "{v}",
+    "count": 3,
+    "file": "library_v8/97_exposure_暴露度.csv"
+  },
+  {
+    "axis": "body_state",
+    "layer": "L3",
+    "cn": "身体状态",
+    "question": "身体处于什么状态？",
+    "template": "{v}",
+    "count": 3,
+    "file": "library_v8/98_body_state_身体状态.csv"
+  },
+  {
+    "axis": "frame_rule",
+    "layer": "L3",
+    "cn": "画面约束",
+    "question": "画面约束条件？",
+    "template": "{v}",
+    "count": 2,
+    "file": "library_v8/99_frame_rule_画面约束.csv"
+  }
+]

@@ -37,6 +37,8 @@ export type ReplyContext = {
   pending: Set<ChatRecord>; // 需要回应的一批（records 的子集，提示词里标 ★）
   stickers: { id: number; description: string }[]; // 可发的表情包清单
   memories: string[]; // 与聊天相关的长期记忆
+  /** 本批发言人当日的「一日画像」行（today-girl 产物）；空则不注入该段。 */
+  todayGirl?: string[];
   now: number; // 当前时间戳（毫秒）
   filesEnabled?: boolean; // 是否启用了压缩包能力（影响 opencode 提示词里是否说明压缩包）
   materials?: string; // 本批压缩包解压清单（目录 + 文件清单 + 护栏）；空则不注入该段
@@ -97,6 +99,13 @@ export function buildSystemPrompt(ctx: ReplyContext, toolNames: string[], search
   }
   if (ctx.memories.length > 0) {
     lines.push("", "你记得的关于他们的事：", ...ctx.memories.map((memory) => `- ${memory}`), "");
+  }
+  if (ctx.todayGirl && ctx.todayGirl.length > 0) {
+    lines.push(
+      "",
+      "今天的「一日画像」（系统按标签库随机生成，纯属虚构，不是对方的真实信息，不得据此断言或调侃其外貌/身份）：",
+      ...ctx.todayGirl,
+    );
   }
   if (ctx.materials) {
     // 本批压缩包已在本地解压：只给事实（目录 + 文件清单 + 护栏），不含内容。

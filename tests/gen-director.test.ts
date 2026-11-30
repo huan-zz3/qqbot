@@ -34,7 +34,7 @@ process.env.GEN_DIRECTOR_API_KEY = "";
 process.env.GEN_DIRECTOR_MODEL = "director-model";
 process.env.DEEPSEEK_API_KEY = "dk";
 
-const { config } = await import("../src/config.js");
+const { config, DEFAULT_TODAY_GIRL_DIRECTOR_PROMPT } = await import("../src/config.js");
 const { buildDirectorMessages, cleanDirectorOutput, buildFallbackPrompt, shouldSkipDirector, runDirector, DirectorError } =
   await import("../src/gen/director.js");
 
@@ -123,8 +123,81 @@ test("cleanDirectorOutput：围栏、成对引号、多行、空串", () => {
   assert.equal(cleanDirectorOutput("  \n\t "), "");
 });
 
-test("buildFallbackPrompt：风格要求 + 画面内容两段直拼", () => {
+test("buildDirectorMessages 旧路径：不传 tags/negative 时 user 文本逐字节不变，system 用传入值", () => {
+  const messages = buildDirectorMessages({ styleText: "水墨淡彩", userPrompt: "一只猫" }, "你是导演");
+  assert.equal(messages[0]!.content, "你是导演");
+  // 逐字节：与旧模板完全一致的字符串（不因新参数引入任何空白/段落变化）。
+  assert.equal((messages[1] as { content: string }).content, `风格要求：\n水墨淡彩\n\n画面描述：\n一只猫`);
+  // 传入空串同样走旧路径（falsy 不算非空段）。
+  const empty = buildDirectorMessages({ styleText: "水墨淡彩", userPrompt: "一只猫", tags: "", negative: "" }, "你是导演");
+  assert.equal((empty[1] as { content: string }).content, `风格要求：\n水墨淡彩\n\n画面描述：\n一只猫`);
+});
+
+test("buildDirectorMessages 今日女友路径：四段依次出现，缺段整段消失", () => {
+  const full = buildDirectorMessages(
+    { styleText: "写实摄影", userPrompt: "一位少女", tags: "1girl, solo", negative: "lowres" },
+    "你是导演",
+  );
+  assert.equal(
+    (full[1] as { content: string }).content,
+    "风格要求：\n写实摄影\n\n英文标签：\n1girl, solo\n\n中文描述：\n一位少女\n\n需要避免：\nlowres",
+  );
+  // 只传 tags：没有「需要避免」段。
+  const tagsOnly = buildDirectorMessages({ styleText: "写实摄影", userPrompt: "一位少女", tags: "1girl, solo" }, "你是导演");
+  const text = (tagsOnly[1] as { content: string }).content;
+  assert.equal(text, "风格要求：\n写实摄影\n\n英文标签：\n1girl, solo\n\n中文描述：\n一位少女");
+  assert.ok(!text.includes("需要避免"));
+  // 只传 negative：中间「英文标签」段消失。
+  const negativeOnly = buildDirectorMessages({ styleText: "写实摄影", userPrompt: "一位少女", negative: "lowres" }, "你是导演");
+  assert.equal(
+    (negativeOnly[1] as { content: string }).content,
+    "风格要求：\n写实摄影\n\n中文描述：\n一位少女\n\n需要避免：\nlowres",
+  );
+});
+
+test("buildDirectorMessages 今日女友路径 + 参考图：仍是图片块 + 文本块，前缀不变", () => {
+  const bytes = Buffer.from("fake-png-bytes");
+  const messages = buildDirectorMessages(
+    { styleText: "写实摄影", userPrompt: "一位少女", tags: "1girl", negative: "lowres", reference: { bytes, mime: "image/png" } },
+    "你是导演",
+  );
+  const blocks = (messages[1] as { content: unknown }).content as Array<{ type: string; text?: string }>;
+  assert.equal(blocks.length, 2);
+  const text = blocks[1]!.text!;
+  assert.ok(text.startsWith("本次生图以上方附图为参考。\n\n"));
+  assert.ok(text.includes("英文标签：\n1girl"));
+  assert.ok(text.endsWith("需要避免：\nlowres"));
+});
+
+test("buildFallbackPrompt：两参逐字节不变，四参按段拼", () => {
   assert.equal(buildFallbackPrompt("水墨淡彩", "一只猫"), "风格要求：\n水墨淡彩\n\n画面内容：\n一只猫");
+  assert.equal(
+    buildFallbackPrompt("写实摄影", "一位少女", "1girl, solo", "lowres"),
+    "风格要求：\n写实摄影\n\n英文标签：\n1girl, solo\n\n画面内容：\n一位少女\n\n需要避免：\nlowres",
+  );
+  assert.equal(
+    buildFallbackPrompt("写实摄影", "一位少女", "1girl, solo"),
+    "风格要求：\n写实摄影\n\n英文标签：\n1girl, solo\n\n画面内容：\n一位少女",
+  );
+  // 空串与缺省等价，走旧两段。
+  assert.equal(buildFallbackPrompt("写实摄影", "一位少女", "", ""), "风格要求：\n写实摄影\n\n画面内容：\n一位少女");
+});
+
+test("runDirector：传 tags 时 system 是今日女友默认提示词，不传时是 GEN_DIRECTOR_PROMPT", async () => {
+  let captured = serve((_item, respond) =>
+    respond(200, JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] })),
+  );
+  await runDirector({ styleText: "写实摄影", userPrompt: "一位少女", tags: "1girl", negative: "lowres" });
+  const tagged = JSON.parse(captured[0]!.body.toString("utf8"));
+  assert.equal(tagged.messages[0].content, DEFAULT_TODAY_GIRL_DIRECTOR_PROMPT);
+  assert.ok(tagged.messages[0].content.includes("需要避免"));
+
+  captured = serve((_item, respond) =>
+    respond(200, JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] })),
+  );
+  await runDirector({ styleText: "水墨淡彩", userPrompt: "一只猫" });
+  const legacy = JSON.parse(captured[0]!.body.toString("utf8"));
+  assert.equal(legacy.messages[0].content, config.gen.director.prompt);
 });
 
 test("shouldSkipDirector：仅「带参考图且未配 GEN_DIRECTOR_BASE_URL」时跳过", () => {

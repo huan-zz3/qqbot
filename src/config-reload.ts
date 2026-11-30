@@ -88,6 +88,12 @@ const RESTART_ONLY_KEYS = new Set<string>([
   // 其余键调用时现读，热生效。
   "GEN_ENABLED",
   "GEN_STYLE_DIR",
+  // 今日女友：总开关（组件实例启动期创建）、切日点与两个目录（启动期注入/装载）改后需重启；
+  // 其余 TODAY_GIRL_* 调用时现读，热生效。
+  "TODAY_GIRL_ENABLED",
+  "TODAY_GIRL_DAY_START_HOUR",
+  "TODAY_GIRL_DIR",
+  "TODAY_GIRL_TAG_DIR",
   // 强制回复 MODE 与欢迎图都依赖 GEN_ENABLED 这一启动项（生图工具是否挂载在启动期决定）：
   // 改了 GEN_ENABLED 不重启，模式/欢迎图就可能与生图后端不一致，故按启动项处理。
   "GATE_FORCE_REPLY_MODE",
@@ -112,7 +118,7 @@ const RESTART_ONLY_KEYS = new Set<string>([
 const RESTART_ONLY_PATTERN = /^(?:EXEC_\d+_(?:CRON|SHELL)|GATE_FORCE_REPLY_\d+_MODE)$/;
 
 /** 是否属于「改了要重启才完整生效」的变量。 */
-function isRestartOnly(key: string): boolean {
+export function isRestartOnly(key: string): boolean {
   return RESTART_ONLY_KEYS.has(key) || RESTART_ONLY_PATTERN.test(key);
 }
 

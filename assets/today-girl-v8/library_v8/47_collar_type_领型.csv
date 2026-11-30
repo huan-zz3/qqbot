@@ -1,0 +1,15 @@
+﻿轴,角色,子类,标签,中文译名,使用量,是否废弃,层级,档位,审美,审美理由,原小类,冲突,标签页
+collar_type,add,,turtleneck,高领,177796,,core,normal,weak,高领,颈肩与领口,,https://tags.latent.moe/zh-CN/t/turtleneck
+collar_type,add,,lapels,翻领,45101,,core,normal,good,翻领,颈肩与领口,,https://tags.latent.moe/zh-CN/t/lapels
+collar_type,add,,mandarin_collar,立领,18295,,core,normal,good,立领，中式核心,颈肩与领口,,https://tags.latent.moe/zh-CN/t/mandarin_collar
+collar_type,add,,v-neck,V领,17446,,core,normal,good,V领，修饰颈线,颈肩与领口,,https://tags.latent.moe/zh-CN/t/v-neck
+collar_type,add,,frilled_collar,荷叶边领,13905,,core,normal,weak,荷叶边领,颈肩与领口,,https://tags.latent.moe/zh-CN/t/frilled_collar
+collar_type,add,,contrast_collar,撞色领口,10960,,core,normal,weak,撞色领,颈肩与领口,,https://tags.latent.moe/zh-CN/t/contrast_collar
+collar_type,add,,crew_neck,圆领,3431,,mid,normal,weak,圆领,颈肩与领口,,https://tags.latent.moe/zh-CN/t/crew_neck
+collar_type,add,,square_neckline,方领,3064,,mid,normal,weak,方领,颈肩与领口,,https://tags.latent.moe/zh-CN/t/square_neckline
+collar_type,add,,scoop_neck,大圆领,1249,,mid,normal,weak,圆低领,颈肩与领口,,https://tags.latent.moe/zh-CN/t/scoop_neck
+collar_type,add,,lace-trimmed_collar,蕾丝花边衣领,1047,,mid,normal,weak,蕾丝领,颈肩与领口,,https://tags.latent.moe/zh-CN/t/lace-trimmed_collar
+collar_type,add,,rounded_collar,圆领,931,,mid,normal,weak,圆角领,颈肩与领口,,https://tags.latent.moe/zh-CN/t/rounded_collar
+collar_type,add,,round_collar,圆领,510,,mid,normal,good,圆领，基础,颈肩与领口,,https://tags.latent.moe/zh-CN/t/round_collar
+collar_type,add,,peter_pan_collar,彼得潘领,402,,tail,normal,good,娃娃领，温柔,颈肩与领口,,https://tags.latent.moe/zh-CN/t/peter_pan_collar
+collar_type,add,,no_neckwear,无颈饰,207,,tail,normal,weak,无领饰,颈肩与领口,,https://tags.latent.moe/zh-CN/t/no_neckwear

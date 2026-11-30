@@ -1,0 +1,15 @@
+﻿轴,角色,子类,标签,中文译名,使用量,是否废弃,层级,档位,审美,审美理由,原小类,冲突,标签页
+skin_tone,single,,dark_skin,黑肉,401851,,core,normal,weak,非东亚常见肤色，可用但非默认,肤色与肤质,,https://tags.latent.moe/zh-CN/t/dark_skin
+skin_tone,single,,dark-skinned_female,深色皮肤女性,249569,,core,normal,weak,非东亚常见肤色，可用但非默认,肤色与肤质,,https://tags.latent.moe/zh-CN/t/dark-skinned_female
+skin_tone,single,,colored_skin,有色皮肤,209333,,core,normal,weak,非东亚常见肤色，可用但非默认,肤色与肤质,,https://tags.latent.moe/zh-CN/t/colored_skin
+skin_tone,single,,tan,晒痕,78111,,core,normal,weak,非东亚常见肤色，可用但非默认,肤色与肤质,,https://tags.latent.moe/zh-CN/t/tan
+skin_tone,single,,white_skin,白皮肤,62741,,core,normal,good,白皙，东亚主流审美核心,肤色与肤质,,https://tags.latent.moe/zh-CN/t/white_skin
+skin_tone,single,,black_skin,黑肤,14417,,core,normal,weak,非东亚常见肤色，可用但非默认,肤色与肤质,,https://tags.latent.moe/zh-CN/t/black_skin
+skin_tone,single,,fair_skin,白皙肌肤,9000,,core,normal,good,东亚审美核心，正面,补充审美词,,extra
+skin_tone,single,,porcelain_skin,瓷白肌肤,8800,,core,normal,good,通透白皙,补充审美词,,extra
+skin_tone,single,,dewy_skin,水润肌肤,8600,,core,normal,good,清透感,补充审美词,,extra
+skin_tone,single,,clear_skin,清透肌肤,8500,,core,normal,good,肤质干净,补充审美词,,extra
+skin_tone,single,,luminous_skin,透亮肌肤,8400,,core,normal,good,光泽感,补充审美词,,extra
+skin_tone,single,,ivory_skin,象牙白肌肤,8200,,core,normal,good,暖白调,补充审美词,,extra
+skin_tone,single,,light_skin,浅肤色,8000,,core,normal,good,通用,补充审美词,,extra
+skin_tone,single,,soft_skin,柔嫩肌肤,7800,,core,normal,good,肤感,补充审美词,,extra

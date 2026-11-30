@@ -1,0 +1,11 @@
+﻿轴,角色,子类,标签,中文译名,使用量,是否废弃,层级,档位,审美,审美理由,原小类,冲突,标签页
+camera,single,,from_side,侧视,331233,,core,normal,good,侧面,视角与机位,,https://tags.latent.moe/zh-CN/t/from_side
+camera,single,,from_behind,从后方,325268,,core,normal,good,背面,视角与机位,,https://tags.latent.moe/zh-CN/t/from_behind
+camera,single,,pov,第一人称视角,196682,,core,normal,weak,第一人称视角，通常看不到正脸,画面构成,,https://tags.latent.moe/zh-CN/t/pov
+camera,single,,dutch_angle,荷式仰角,161412,,core,normal,good,荷兰角，动感,视角与机位,,https://tags.latent.moe/zh-CN/t/dutch_angle
+camera,single,,from_above,俯视,143873,,core,normal,good,俯拍,视角与机位,,https://tags.latent.moe/zh-CN/t/from_above
+camera,single,,from_below,仰视视角,117896,,core,normal,good,仰拍,视角与机位,,https://tags.latent.moe/zh-CN/t/from_below
+camera,single,,straight-on,正面,59355,,core,normal,good,正面平视，最自然,视角与机位,,https://tags.latent.moe/zh-CN/t/straight-on
+camera,single,,sideways,侧向,6088,,core,normal,good,侧向,视角与机位,,https://tags.latent.moe/zh-CN/t/sideways
+camera,single,,negative_space,负空间/留白,1699,,mid,normal,good,负空间，留白,画面构成,,https://tags.latent.moe/zh-CN/t/negative_space
+camera,single,,panorama,全景,143,,tail,normal,good,全景,透视与景深,,https://tags.latent.moe/zh-CN/t/panorama

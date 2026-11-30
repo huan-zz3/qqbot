@@ -1,0 +1,17 @@
+﻿轴,角色,子类,标签,中文译名,使用量,是否废弃,层级,档位,审美,审美理由,原小类,冲突,标签页
+art_style,single,,depth_of_field,景深,124643,,core,normal,good,浅景深，人像必备,技法与媒介,,https://tags.latent.moe/zh-CN/t/depth_of_field
+art_style,single,,realistic,写实,32298,,core,normal,good,写实,画面风格,,https://tags.latent.moe/zh-CN/t/realistic
+art_style,single,,film_grain,胶片颗粒,26335,,core,normal,good,胶片颗粒，质感,技法与媒介,,https://tags.latent.moe/zh-CN/t/film_grain
+art_style,single,,painterly,绘画风格,10204,,core,normal,weak,绘画感,画面风格,,https://tags.latent.moe/zh-CN/t/painterly
+art_style,single,,portrait_photography,人像摄影,9450,,core,normal,good,核心,补充审美词,,extra
+art_style,single,,editorial_photography,时尚摄影,9400,,core,normal,good,专业质感,补充审美词,,extra
+art_style,single,,film_photography,胶片质感,9200,,core,normal,good,质感,补充审美词,,extra
+art_style,single,,kodak_portra,胶片暖调,9100,,core,normal,good,肤色讨喜,补充审美词,,extra
+art_style,single,,shallow_depth_of_field,浅景深,9100,,core,normal,good,突出主体,补充审美词,,extra
+art_style,single,,85mm_lens,85mm 人像镜头,9000,,core,normal,good,人像焦段,补充审美词,,extra
+art_style,single,,professional_lighting,专业布光,8950,,core,normal,good,质感,补充审美词,,extra
+art_style,single,,high_resolution,高分辨率,8900,,core,normal,good,清晰,补充审美词,,extra
+art_style,single,,soft_focus_background,背景虚化,8800,,core,normal,good,层次,补充审美词,,extra
+art_style,single,,photorealistic,写实,1745,,mid,normal,good,照片级写实，核心,画面风格,,https://tags.latent.moe/zh-CN/t/photorealistic
+art_style,single,,impressionism,印象派,476,,tail,normal,weak,印象派,画面风格,,https://tags.latent.moe/zh-CN/t/impressionism
+art_style,single,,chiaroscuro,明暗对照法,433,,tail,normal,weak,明暗对比,技法与媒介,,https://tags.latent.moe/zh-CN/t/chiaroscuro

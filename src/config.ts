@@ -81,6 +81,14 @@ function idSet(name: string): Set<number> {
   return ids;
 }
 
+/**
+ * 今日女友专用的导演 system 提示词：输入可能含「风格要求 / 英文标签 / 中文描述 / 需要避免」
+ * 四段，缺段忽略。与 DEFAULT_DIRECTOR_PROMPT 完全独立——今日女友路径不读 GEN_DIRECTOR_PROMPT，
+ * 旧的 generate_image 与入群欢迎图也不读这里，两条路径零漂移。
+ */
+export const DEFAULT_TODAY_GIRL_DIRECTOR_PROMPT =
+  "你是绘图提示词的改写器。输入可能包含四段：风格要求、英文标签、中文描述、需要避免；缺哪段就忽略哪段。把各段合并成一段英文绘图提示词：保留画面主体、构图、动作与关键细节，落实风格要求，融入英文标签，并避开「需要避免」列出的内容。只输出这一段英文提示词，不要解释、不要引号、不要 Markdown、不要中文。";
+
 /** 强制回复模式：text = 正常文字回复；image = 只画一张图、不写正文。 */
 export type ForceReplyMode = "text" | "image";
 
@@ -551,6 +559,35 @@ export function buildConfig() {
         maxTokens: num("GEN_DIRECTOR_MAX_TOKENS", 1024),
         prompt: str("GEN_DIRECTOR_PROMPT", DEFAULT_DIRECTOR_PROMPT),
       },
+    },
+    // 今日女友（可选，独立旁路）：每天每人一次，用标签库采样 + 风格 + 标签/negative 交给导演改写后出图。
+    // 只是配置容器；触发、配额、档案、接线在 src/today-girl/* 与 index.ts。校验见 config-validate.ts。
+    todayGirl: {
+      // 总开关；改后需重启（RESTART_ONLY_KEYS）。
+      enabled: bool("TODAY_GIRL_ENABLED", false),
+      // 生效群；空=回退 BOT_GROUPS（运行期读）。启动期必须 ⊆ BOT_GROUPS。
+      groups: idSet("TODAY_GIRL_GROUPS"),
+      // 切日点（Asia/Shanghai 的整点）：04:00 之前算前一天。改后需重启。
+      dayStartHour: num("TODAY_GIRL_DAY_START_HOUR", 4),
+      // 配额时段原始串（HH:MM-HH:MM:COUNT，逗号分隔）；config 层只原样带出，解析交给 parseQuota。
+      quota: str("TODAY_GIRL_QUOTA"),
+      // 风格名列表（逗号/空白）；空→GEN_DEFAULT_STYLE→风格库首项（运行期决定）。
+      styles: list("TODAY_GIRL_STYLES"),
+      // 配方列表；list() 对空串返回 []，故为空时回退 ["photo"]。
+      recipes: (() => {
+        const recipes = list("TODAY_GIRL_RECIPES");
+        return recipes.length > 0 ? recipes : ["photo"];
+      })(),
+      // 配文；trim 空则只发图。
+      text: str("TODAY_GIRL_TEXT", "今日份的女友，只此一日～"),
+      // 注入回复模型的画像截断上限（字符）。
+      noteMaxChars: num("TODAY_GIRL_NOTE_MAX_CHARS", 300),
+      // 档案目录（相对 cwd）；改后需重启。
+      dir: str("TODAY_GIRL_DIR", "data/today-girl"),
+      // 标签库目录（相对 cwd，启动期装载）；改后需重启。
+      tagDir: str("TODAY_GIRL_TAG_DIR", "assets/today-girl-v8"),
+      // 今日女友专用导演 system 提示词；留空用内置四段默认（director.ts 里回退常量）。
+      directorPrompt: str("TODAY_GIRL_DIRECTOR_PROMPT"),
     },
     // 长期记忆（按 QQ 号，群/私聊分开）。学习只发生在 bot 实际回复后，范围为该次回复的触发批。
     memory: {

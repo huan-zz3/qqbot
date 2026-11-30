@@ -8,17 +8,43 @@
  */
 import { fetch as undiciFetch, type RequestInit as UndiciRequestInit } from "undici";
 
-import { config } from "../config.js";
+import { config, DEFAULT_TODAY_GIRL_DIRECTOR_PROMPT } from "../config.js";
 import { logger } from "../logger.js";
 import { dataUrl } from "../chat/media.js";
 import { dispatcherFor } from "../proxy.js";
 
-/** 一次导演改写：中文风格要求全文 + 主模型给的中文绘图提示词 + 可选参考图。 */
+/**
+ * 一次导演改写：中文风格要求全文 + 主模型给的中文绘图提示词 + 可选参考图。
+ * `tags` / `negative` 只用于今日女友路径（标签库采样的英文 tag 串与 negative）；
+ * 两者都缺省时走旧的「风格要求 / 画面描述」两段模板，逐字节不变。
+ */
 export type DirectorInput = {
   styleText: string;
   userPrompt: string;
   reference?: { bytes: Buffer; mime: string };
+  tags?: string;
+  negative?: string;
 };
+
+/** 是否走今日女友的多段模板（有 tags 或 negative 任一段）。 */
+function usesTaggedTemplate(input: DirectorInput): boolean {
+  return Boolean(input.tags || input.negative);
+}
+
+/** 多段拼装：缺段整段消失；`descriptionLabel` 区分标题（画面描述 / 中文描述 / 画面内容）。 */
+function buildSections(
+  styleText: string,
+  userPrompt: string,
+  descriptionLabel: string,
+  tags?: string,
+  negative?: string,
+): string {
+  const parts = [`风格要求：\n${styleText}`];
+  if (tags) parts.push(`英文标签：\n${tags}`);
+  parts.push(`${descriptionLabel}：\n${userPrompt}`);
+  if (negative) parts.push(`需要避免：\n${negative}`);
+  return parts.join("\n\n");
+}
 
 /** 导演过程中的可预期失败（未配置/网络/非 2xx/响应形状/截断），文案可直接转告调用方。 */
 export class DirectorError extends Error {}
@@ -34,7 +60,10 @@ export type DirectorMessage =
 /** 组装导演消息：system 用传入文案；user 无图是纯文本，有图是「图片块 + 文本块」数组。 */
 export function buildDirectorMessages(input: DirectorInput, systemPrompt: string): DirectorMessage[] {
   // 导演只看风格与画面描述，不引入发送者/群号/消息来源。
-  const text = `风格要求：\n${input.styleText}\n\n画面描述：\n${input.userPrompt}`;
+  // 旧路径（无 tags/negative）保持原字符串逐字节不变；今日女友路径才按四段拼。
+  const text = usesTaggedTemplate(input)
+    ? buildSections(input.styleText, input.userPrompt, "中文描述", input.tags, input.negative)
+    : `风格要求：\n${input.styleText}\n\n画面描述：\n${input.userPrompt}`;
   const user: DirectorMessage = input.reference
     ? {
         role: "user",
@@ -76,9 +105,10 @@ export function cleanDirectorOutput(raw: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-/** 导演失败时的兜底提示词：中文直拼，直接拿去生图。 */
-export function buildFallbackPrompt(styleText: string, userPrompt: string): string {
-  return `风格要求：\n${styleText}\n\n画面内容：\n${userPrompt}`;
+/** 导演失败时的兜底提示词：中文直拼，直接拿去生图。缺 tags/negative 时与旧两参调用逐字节一致。 */
+export function buildFallbackPrompt(styleText: string, userPrompt: string, tags?: string, negative?: string): string {
+  if (!tags && !negative) return `风格要求：\n${styleText}\n\n画面内容：\n${userPrompt}`;
+  return buildSections(styleText, userPrompt, "画面内容", tags, negative);
 }
 
 /** 是否应跳过导演：带参考图且未配 GEN_DIRECTOR_BASE_URL（回退 DeepSeek 不收图，必 400）。 */
@@ -103,11 +133,16 @@ export async function runDirector(input: DirectorInput): Promise<string> {
     throw new DirectorError("导演模型未配置（GEN_DIRECTOR_MODEL）");
   }
   logger.info("[gen] 导演开始", input.reference ? "参考图" : "无参考图");
+  // 只有今日女友路径（传了 tags/negative）换用专用 system；旧两条路径继续用 GEN_DIRECTOR_PROMPT。
+  const tagged = usesTaggedTemplate(input);
+  const system = tagged
+    ? config.todayGirl.directorPrompt || DEFAULT_TODAY_GIRL_DIRECTOR_PROMPT
+    : director.prompt;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   const body = JSON.stringify({
     model,
-    messages: buildDirectorMessages(input, director.prompt),
+    messages: buildDirectorMessages(input, system),
     max_tokens: director.maxTokens,
     stream: false,
   });
@@ -169,6 +204,6 @@ export async function runDirector(input: DirectorInput): Promise<string> {
     throw new DirectorError("导演输出为空");
   }
   // 只打改写结果片段；风格全文与完整提示词不进日志。
-  logger.info("[gen] 导演完成", cleaned.slice(0, 100));
+  logger.info(tagged ? "[gen] 导演完成（今日女友）" : "[gen] 导演完成", cleaned.slice(0, 100));
   return cleaned;
 }

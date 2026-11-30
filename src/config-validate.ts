@@ -78,6 +78,45 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
     }
   }
 
+  // 今日女友：启用时形状必须自洽。风格库存在性 / 配额语法 / 标签库装载都依赖文件系统，
+  // 留在 index.ts 启动期（本函数不 import gen/tags.js，也不解析 TODAY_GIRL_QUOTA）。
+  if (cfg.todayGirl.enabled) {
+    if (!cfg.gen.enabled) {
+      errors.push("TODAY_GIRL_ENABLED=true 但 GEN_ENABLED=false（今日女友复用生图后端）");
+    }
+    if (!cfg.todayGirl.quota) {
+      errors.push("TODAY_GIRL_ENABLED=true 但缺少 TODAY_GIRL_QUOTA");
+    }
+    if (!Number.isInteger(cfg.todayGirl.dayStartHour) || cfg.todayGirl.dayStartHour < 0 || cfg.todayGirl.dayStartHour > 23) {
+      errors.push(
+        `TODAY_GIRL_DAY_START_HOUR 必须是 0–23 的整数（当前 ${cfg.todayGirl.dayStartHour}）`,
+      );
+    }
+    if (!(cfg.todayGirl.noteMaxChars > 0)) {
+      errors.push(`TODAY_GIRL_NOTE_MAX_CHARS 必须为正数（当前 ${cfg.todayGirl.noteMaxChars}）`);
+    }
+    if (!cfg.todayGirl.dir) errors.push("TODAY_GIRL_ENABLED=true 但 TODAY_GIRL_DIR 为空");
+    if (!cfg.todayGirl.tagDir) errors.push("TODAY_GIRL_ENABLED=true 但 TODAY_GIRL_TAG_DIR 为空");
+    const recipes = ["photo", "portrait", "fullbody", "scene"];
+    const badRecipes = cfg.todayGirl.recipes.filter((item) => !recipes.includes(item));
+    if (badRecipes.length > 0) {
+      errors.push(
+        `TODAY_GIRL_RECIPES 只能是 ${recipes.join("/")}（当前含非法值 ${badRecipes.join("、")}）`,
+      );
+    }
+    // 生效群：TODAY_GIRL_GROUPS 为空时回退 BOT_GROUPS（与强制回复组同口径）。
+    const groups = cfg.todayGirl.groups.size > 0 ? cfg.todayGirl.groups : cfg.bot.groups;
+    if (groups.size === 0) {
+      errors.push(
+        "TODAY_GIRL_ENABLED=true 但未配置任何生效群（TODAY_GIRL_GROUPS 为空且 BOT_GROUPS 也为空）",
+      );
+    }
+    const outsiders = [...groups].filter((id) => !cfg.bot.groups.has(id));
+    if (outsiders.length > 0) {
+      errors.push(`TODAY_GIRL_GROUPS 的群 ${outsiders.join(",")} 不在 BOT_GROUPS 内`);
+    }
+  }
+
   // 语音合成：启用时必须配好 MiniMax 参数，否则会表现为「该发语音却发了文字」。
   if (cfg.voice.enabled) {
     if (!cfg.voice.apiKey) errors.push("VOICE_ENABLED 已开启，但缺少 VOICE_API_KEY");

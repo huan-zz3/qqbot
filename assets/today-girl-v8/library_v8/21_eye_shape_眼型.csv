@@ -1,0 +1,14 @@
+﻿轴,角色,子类,标签,中文译名,使用量,是否废弃,层级,档位,审美,审美理由,原小类,冲突,标签页
+eye_shape,single,,eyelashes,睫毛,260235,,core,normal,good,睫毛，正向细节,脸型与五官,,https://tags.latent.moe/zh-CN/t/eyelashes
+eye_shape,single,,tsurime,吊眼,64376,,core,normal,good,吊眼，英气，兼容,眼睛,,https://tags.latent.moe/zh-CN/t/tsurime
+eye_shape,single,,tareme,下垂眼,57817,,core,normal,good,下垂眼，温柔，东亚审美高度兼容,眼睛,,https://tags.latent.moe/zh-CN/t/tareme
+eye_shape,single,,jitome,蔑视眼/呆滞眼,49291,,core,normal,ok,,眼睛,,https://tags.latent.moe/zh-CN/t/jitome
+eye_shape,single,,narrowed_eyes,眯眯眼,10432,,core,normal,weak,眯眯眼，可用但损失眼神,眼睛,,https://tags.latent.moe/zh-CN/t/narrowed_eyes
+eye_shape,single,,almond_eyes,杏眼,9200,,core,normal,good,东亚核心眼型,补充审美词,,extra
+eye_shape,single,,double_eyelids,双眼皮,9100,,core,normal,good,东亚主流,补充审美词,,extra
+eye_shape,single,,hooded_eyes,内双,8700,,core,normal,good,东亚常见,补充审美词,,extra
+eye_shape,single,,monolid,单眼皮,8600,,core,normal,good,东亚特征，正面,补充审美词,,extra
+eye_shape,single,,long_eyelashes,长睫毛,8500,,core,normal,good,细节加分,补充审美词,,extra
+eye_shape,single,,soft_eyes,柔和眼神,8300,,core,normal,good,气质,补充审美词,,extra
+eye_shape,single,,upward_eye_corners,眼尾上扬,8200,,core,normal,good,灵动,补充审美词,,extra
+eye_shape,single,,unusually_open_eyes,异常睁大的眼睛,6075,,core,normal,ok,,眼睛,,https://tags.latent.moe/zh-CN/t/unusually_open_eyes
