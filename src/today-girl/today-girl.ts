@@ -127,7 +127,6 @@ export class TodayGirl {
 
       // ---- 同步区（到 reserveQuota 为止不得有 await）：claim 与预扣在单线程下天然原子 ----
       if (this.deps.archive.has(qq)) {
-        logger.debug("[today-girl] 已建档", `QQ=${qq}`, `日=${day}`);
         return;
       }
       if (this.inFlight.has(qq)) {
