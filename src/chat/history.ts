@@ -43,7 +43,7 @@ export type ChatRecord = {
   atBot: boolean;
   /** 是否在回复 bot 的消息（被引用消息来自 bot）。 */
   replyToBot: boolean;
-  /** 是否点名了 bot（@、名字或别名）。 */
+  /** 正文是否包含 bot 的名字。 */
   mentionsBot: boolean;
   // 本条消息 @ 的其他用户 QQ 号；mentionNames 是解析出展示名后的对照数组。
   mentions?: number[];

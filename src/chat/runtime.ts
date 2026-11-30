@@ -237,7 +237,6 @@ export class ChatRuntime {
       }
     }
     const replyTo = replyTargetId(segments);
-    const names = [config.bot.name, ...config.bot.aliases];
     const mentions = atTargets(segments, selfId);
     // 图片/表情包段只保留有 url 的（mface 与仅本地 file 的段无法下载，不进参考图表）。
     const media = segments
@@ -252,7 +251,7 @@ export class ChatRuntime {
       fromBot: false,
       atBot: isAtSelf(segments, selfId), // 是否 @ 了机器人
       replyToBot: replyTo !== undefined && session.history.isBotMessage(replyTo), // 是否回复了机器人的消息
-      mentionsBot: names.some((name) => name && text.includes(name)), // 正文是否点名（名字或别名）
+      mentionsBot: text.includes(config.bot.name), // 正文是否点名
       mentions, // 本条 @ 的其他用户（不含机器人自己）
       files, // 本条携带的文件（无则 undefined）
       ...(media.length > 0 ? { media } : {}), // 可作生图参考图的图片段（无则缺省）
@@ -613,7 +612,6 @@ export class ChatRuntime {
           scope: session.scope,
           sessionLabel: session.label,
           botName: config.bot.name,
-          aliases: config.bot.aliases,
           earlier: deciderRecords.filter((record) => !pendingSet.has(record)), // 上文（非本批，decider 窗口）
           pending,
           presence: session.history.presence(config.gate.presenceWindowMs, now), // 最近窗口内的活跃度

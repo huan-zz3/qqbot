@@ -262,8 +262,6 @@ export function buildConfig() {
     // 机器人身份、白名单与状态文件。
     bot: {
       name: str("BOT_NAME", "小猫"),
-      // 群友对它的其他称呼（被叫到时 decider 能看到）。
-      aliases: list("BOT_ALIASES"),
       // 人设身份：回复提示词里的「你是「名字」，…」部分；留空则只有名字。
       personaIdentity,
       // 行为准则：BOT_PERSONA_FILE 的内容，作为回复提示词的独立段落；留空则没有。

@@ -47,7 +47,7 @@ NapCat ──WS──> 收消息 ──防抖合并──> decider 判断 ──
 | `addressed` | 是不是在跟机器人说话，记录在日志里便于调参 |
 | `needs_search` | 高于 0.1 就给模型挂上 MCP 搜索工具（前提是 MCP 服务器可用） |
 
-机器人最近 5 分钟发了多少言、距上次发言多久，也一起放进 decider 的输入里，让它自己权衡别刷屏，代码里没有硬性冷却。decider 的输入不含人设（`state.bot` 只有名字与别名）。`should_reply` 的正文与 true/false 判定标准**完全取自** `GATE_REPLY_QUESTION_PROMPT` / `GATE_REPLY_TRUE_PROMPT` / `GATE_REPLY_FALSE_PROMPT`（代码不拼接任何内置文案；decider 可用时三项必配，缺任一启动即退出）。decider 不可用（或调用失败）时退化为规则兜底：只认直接指向机器人的信号——被 @、被回复、`GATE_DIRECT_USERS` 命中才回复；正文点名、私聊、纯反应消息都不再触发。想完全不用 decider，设 `DECIDER_ENABLED=false` 即可（显式开关）；把 `DECIDER_API_URL` / `DECIDER_API_KEY` / `DECIDER_MODEL` 任一留空也会停用（缺任一项即停用）。
+机器人最近 5 分钟发了多少言、距上次发言多久，也一起放进 decider 的输入里，让它自己权衡别刷屏，代码里没有硬性冷却。decider 的输入不含人设（`state.bot` 只有名字）。`should_reply` 的正文与 true/false 判定标准**完全取自** `GATE_REPLY_QUESTION_PROMPT` / `GATE_REPLY_TRUE_PROMPT` / `GATE_REPLY_FALSE_PROMPT`（代码不拼接任何内置文案；decider 可用时三项必配，缺任一启动即退出）。decider 不可用（或调用失败）时退化为规则兜底：只认直接指向机器人的信号——被 @、被回复、`GATE_DIRECT_USERS` 命中才回复；正文点名、私聊、纯反应消息都不再触发。想完全不用 decider，设 `DECIDER_ENABLED=false` 即可（显式开关）；把 `DECIDER_API_URL` / `DECIDER_API_KEY` / `DECIDER_MODEL` 任一留空也会停用（缺任一项即停用）。
 
 可选地，对若干群启用「累计消息强制回复」：每个群各自累计「自机器人上次发言以来收到的群消息数」，达到该群阈值时下一批判定**强制回复一次**（跳过 `should_reply` 阈值，搜索建议仍照常由 decider 给出），随后该群计数清零。阈值可按群分组建：默认组用 `GATE_FORCE_REPLY_GROUPS` / `_MESSAGES` / `_MODE`，编号组用 `GATE_FORCE_REPLY_<n>_GROUPS` / `_MESSAGES` / `_MODE`（允许跳号；同一群在编号组里时以编号组为准，启动日志会记一条覆盖告警）。`_MODE=image` 时这一轮会追加指令、要求模型只画一张图不写正文（调用一次 `generate_image`，需要 `GEN_ENABLED=true`；图生成成功时模型给出的其它内容照常发送）；生图失败、队列满或模型没调用时**本轮保持静默**，只记日志。机器人自身在群里发言、强制判定作出、或 `/停止` 时都会清零。私聊与未列出的群不受影响。
 
@@ -217,7 +217,6 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 | `NAPCAT_SEND_JITTER_MS` | 400 | 叠加在上述间隔之上的随机抖动上界（毫秒）：实际间隔 = `间隔 + rand(0, 抖动)`，只会变慢、不会快于基础间隔；`0` 关闭抖动。发送时现读，`/重载` 即生效 |
 | `BOT_PERSONA` | 是群里的一个 AI 群友。 | 内联身份，接在“你是「名字」，…”后面；留空则只有名字（代码不内置默认人设）。写具体些说话更有性格 |
 | `BOT_PERSONA_FILE` | | 行为准则文件路径：内容作为回复提示词的独立“必须遵守的人设与行为准则”段落，不与身份句混写；支持相对路径（相对进程启动目录），文件读不到会直接报错退出 |
-| `BOT_ALIASES` | | 群友对它的其他称呼，被叫到时 decider 能看到 |
 | `BOT_BANNED_USERS` | | 封禁名单（逗号分隔）：名单内用户的消息被**完全忽略**（不进会话历史/记忆/decider/群管理，@ 机器人也不回）。管理员私聊 `/封禁` `/解封` 会改写 `.env` 的同一行；不允许包含 `BOT_ADMIN_USERS` 里的账号，否则启动即报错退出 |
 | `GATE_GROUP_THRESHOLD` | 0.6 | 群聊发言阈值，调低更活跃 |
 | `GATE_PRIVATE_THRESHOLD` | 0.35 | 私聊发言阈值 |
@@ -286,7 +285,7 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 管理员在**私聊**里可以：
 
 - `/重载` —— 重新读取 `.env`（连 `BOT_PERSONA_FILE` 指向的人设文件一起重读），无需重启进程。回复里会分别列出实际跳过的键，不会把没生效的东西说成"已生效"：
-  - **立即生效**：各类阈值与防抖（`GATE_*`）、提示词（`GATE_REPLY_*`、`*_PROMPT`）、`BOT_NAME`/`BOT_ALIASES`/`BOT_PERSONA`/人设文件、`BOT_GROUPS`/`BOT_PRIVATE_USERS`/`BOT_ADMIN_USERS`/`BOT_BANNED_USERS`、`LOG_LEVEL`、`DEEPSEEK_*`、`VISION_*`、`VOICE_*`（不含 `VOICE_ENABLED`）、`MODERATION_*` 的阈值/提示词/秒数、`REPLY_*`、`FILES_MAX_FILES`、`MEMORY_LEARN_DELAY_MS`/`MEMORY_MAX_FACTS`、`*_CONTEXT_MESSAGES`、`STICKERS_PROMPT_LIMIT`、工具轮数上限——凡"每次用到时才读配置"的项。
+  - **立即生效**：各类阈值与防抖（`GATE_*`）、提示词（`GATE_REPLY_*`、`*_PROMPT`）、`BOT_NAME`/`BOT_PERSONA`/人设文件、`BOT_GROUPS`/`BOT_PRIVATE_USERS`/`BOT_ADMIN_USERS`/`BOT_BANNED_USERS`、`LOG_LEVEL`、`DEEPSEEK_*`、`VISION_*`、`VOICE_*`（不含 `VOICE_ENABLED`）、`MODERATION_*` 的阈值/提示词/秒数、`REPLY_*`、`FILES_MAX_FILES`、`MEMORY_LEARN_DELAY_MS`/`MEMORY_MAX_FACTS`、`*_CONTEXT_MESSAGES`、`STICKERS_PROMPT_LIMIT`、工具轮数上限——凡"每次用到时才读配置"的项。
   - **需重启才完整生效**：连接与端点（`NAPCAT_WS_URL`/`NAPCAT_TOKEN`、`DECIDER_*`、`SEARCH_MCP_*`、`PROXY_URL`）、会拉子进程/监听的 `OPENCODE_*` 与 `AGENT_CLIENT_*`、`STICKERS_DIR`/`FILES_DIR`/`MEMORY_FILE`、`HISTORY_MAX_MESSAGES`/`HISTORY_MAX_AGE_MS`、各类 `*_ENABLED` 总开关（组件实例只在启动时创建），以及 `SCHEDULE_*`/`EXEC_*` 定时任务（已在跑的 CronJob 不会因 `/重载` 撤销）；强制回复的 `_MODE`（`GATE_FORCE_REPLY_MODE` / `GATE_FORCE_REPLY_<n>_MODE`，依赖 `GEN_ENABLED` 这一启动项）与 `WELCOME_IMAGE_ENABLED` 也在此列。例外：`PROMPT_DUMP_DIR` 重载即生效，但新目录需要事先存在，否则落盘只记警告。
   - 校验不通过时**整批拒绝**：`process.env` 回滚、配置保持上一次的值，回复里逐条给出原因（非法数字/布尔、强制回复生效群（默认组或编号组）不在 `BOT_GROUPS` 内、上下文窗口超过 `HISTORY_MAX_MESSAGES`、`BOT_BANNED_USERS` 与管理员重叠等）。`.env` 不存在或读不到时同样拒绝，不会把配置清空成默认值。
   - 真实进程环境变量（systemd `Environment=` 等）优先于 `.env`：这些键改 `.env` 不生效，回复里列为"被进程环境覆盖"。
@@ -571,8 +570,8 @@ pnpm typecheck
 
 ## 注意
 
-- 所有出站消息（聊天回复、入群欢迎、定时群发、今日女友、群管理通知）共用**一条**进程内发送串行链：相邻两发至少隔 `NAPCAT_SEND_INTERVAL_MS`，再叠加 0~`NAPCAT_SEND_JITTER_MS` 的随机抖动，跨群也不会瞬时爆发。代价是**头阻塞**——某群一次涌入多人时，这些欢迎消息会排在同一队里，其它会话的回复要等它们发完（每个人约 `interval + 抖动`），属既定取舍。撤回与禁言不走这条链（需要立即生效）。
 - NapCat 属于非官方客户端，QQ 账号有被风控的风险，建议用小号。
+- 所有出站消息（聊天回复、入群欢迎、定时群发、今日女友、群管理通知）共用**一条**进程内发送串行链：相邻两发至少隔 `NAPCAT_SEND_INTERVAL_MS`，再叠加 0~`NAPCAT_SEND_JITTER_MS` 的随机抖动，跨群也不会瞬时爆发。代价是**头阻塞**——某群一次涌入多人时，这些欢迎消息会排在同一队里，其它会话的回复要等它们发完（每个人约 `interval + 抖动`），属既定取舍。撤回与禁言不走这条链（需要立即生效）。
 - 联网搜索依赖外部 MCP 服务器（streamable HTTP）的可用性；它挂掉的期间搜索暂不挂载，之后按指数退避自动重连、成功后自动恢复，无需重启。
 - 记忆和表情包描述会把群友的发言交给 DeepSeek 处理，图片/表情包也会交给图像识别服务（SiliconFlow）处理，请在群里告知大家。
 - 启用只读 OpenCode 后，白名单群 / 私聊里的消息都可能驱动它读取 `OPENCODE_CWD` / `OPENCODE_DIRS` 里任一仓库的内容并转发到会话里；只读约束挡的是改动与执行，挡不住信息外泄，请自行评估仓库敏感度。

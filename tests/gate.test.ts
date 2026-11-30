@@ -53,13 +53,12 @@ function record(overrides: Partial<ChatRecord> = {}): ChatRecord {
   };
 }
 
-// 构造一份默认群聊 GateContext：单条新消息、presence 0/1、无别名。
+// 构造一份默认群聊 GateContext：单条新消息、presence 0/1。
 function context(overrides: Partial<GateContext> = {}): GateContext {
   return {
     scope: "group",
     sessionLabel: "测试群",
     botName: "小猫",
-    aliases: [],
     earlier: [],
     pending: [record()],
     presence: { bot: 0, total: 1 },
@@ -243,7 +242,7 @@ test("falls back to hard rules when decider fails or is missing", async () => {
 
 /**
  * buildState 的消息条目：bot 自己的消息 from 标成「名字 (the bot itself)」，
- * 新消息带 at_bot / replies_to_bot / mentions_bot_name 等布尔标记；state.bot 只含 name/aliases。
+ * 新消息带 at_bot / replies_to_bot / mentions_bot_name 等布尔标记；state.bot 只含 name。
  */
 test("state marks the bot's own messages and flags", () => {
   // earlier 放一条 bot 消息，pending 放一条 @ 了 bot 的消息。
@@ -254,8 +253,8 @@ test("state marks the bot's own messages and flags", () => {
   assert.equal(state.earlier_messages[0].from, "小猫 (the bot itself)");
   // 新消息带 at_bot 标记。
   assert.equal(state.new_messages[0].at_bot, true);
-  // state.bot 不再带 persona，只有身份与别名。
-  assert.deepEqual(Object.keys(state.bot).sort(), ["aliases", "name"]);
+  // state.bot 不再带 persona，只有身份。
+  assert.deepEqual(Object.keys(state.bot).sort(), ["name"]);
 });
 
 // opencode 结论只属于回复提示词：decider 的 state 不得带出结论文本。

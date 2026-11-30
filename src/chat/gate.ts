@@ -38,7 +38,6 @@ export type GateContext = {
   scope: Scope; // 群聊还是私聊
   sessionLabel: string; // 会话显示名（群名/对方昵称）
   botName: string; // 机器人名字
-  aliases: string[]; // 别名列表
   earlier: ChatRecord[]; // 本批之前的上下文消息
   pending: ChatRecord[]; // 本批新消息（判断的对象）
   presence: Presence; // 最近窗口内的活跃度统计
@@ -98,7 +97,7 @@ export function buildState(ctx: GateContext): DeciderState {
   const sinceBot = ctx.presence.lastBotAt === undefined ? null : Math.round((ctx.now - ctx.presence.lastBotAt) / 1000);
   return {
     chat: ctx.scope === "group" ? `QQ group "${ctx.sessionLabel}"` : `QQ private chat with ${ctx.sessionLabel}`,
-    bot: { name: ctx.botName, aliases: ctx.aliases },
+    bot: { name: ctx.botName },
     // 机器人最近窗口（默认 5 分钟，GATE_PRESENCE_WINDOW_MS）内的活跃度：让它自己权衡会不会刷屏，代码不做硬性冷却。
     bot_activity: {
       bot_messages_last_5min: ctx.presence.bot,
