@@ -123,6 +123,27 @@ test("runs tools and passes reasoning_content back", async () => {
   assert.deepEqual(second[2], { role: "tool", tool_call_id: "c1", content: "结果: 42" });
 });
 
+// 请求体 key 顺序：messages 每批都变，必须排在 tools 等静态字段之后（前缀缓存）；
+// SDK 的 FallbackEncoder 是裸 JSON.stringify，不重排 key，故 wire bytes 顺序即构造顺序。
+test("serializes tools before messages for prefix caching", async () => {
+  let raw = "";
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    raw = String(init.body);
+    return new Response(JSON.stringify({ choices: [{ message: { content: "好" } }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+  try {
+    await chatWithTools([{ role: "user", content: "q" }], [groupOf([searchTool([])], 2)]);
+  } finally {
+    globalThis.fetch = original;
+  }
+  assert.ok(raw.indexOf('"tools"') > -1);
+  assert.ok(raw.indexOf('"tools"') < raw.indexOf('"messages"'));
+});
+
 /**
  * 工具组轮数上限：该组 maxRounds=2，前两轮照常提供工具；
  * 第三轮请求体不再携带 tools，迫使模型收尾给出文本「好」。

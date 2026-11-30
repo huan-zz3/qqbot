@@ -4,9 +4,9 @@
  * 流程：群友发自定义表情（image）或商城表情（mface）时 observe() 首次入库——
  * 下载（上限 3MB）→ 识图模型写一句描述（独立后端，见 src/llm/vision.ts）→ 图片存 data/stickers/
  * （文件名取去重键的 sha1 前 16 位）→ 记入 index.json（seen/used/lastSeen 计数）。
- * 聊天记录里显示为 `[表情包：描述]`；list() 把被群友发得最多的若干张打乱后随系统
- * 提示词给模型（不按 bot 自己用的次数排，防止自我强化），模型通过 `send_reply` 的
- * `stickers` 参数引用编号时 byId() 查找、toSegment() 发送。
+ * 聊天记录里显示为 `[表情包：描述]`；list() 把被群友发得最多的若干张（按 seen 降序选取）
+ * 按 id 升序随系统提示词给模型（不按 bot 自己用的次数排；固定呈现顺序以稳定前缀缓存），
+ * 模型通过 `send_reply` 的 `stickers` 参数引用编号时 byId() 查找、toSegment() 发送。
  * 淘汰：数量超过 maxStickers 时按 seen + used*2 升序删除（用得少的先删）。
  * 两级存储：淘汰不丢描述——条目转入 archive（archive.json，只留描述与计数、无文件）；
  * 再次出现时直接复用归档描述、绝不再识图，并在「活跃未满或归档分数不低于活跃最低分」
@@ -178,18 +178,17 @@ export class StickerStore {
   }
 
   /**
-   * 取给模型的候选表情：被群友发得最多的前 limit 张，再打乱顺序。
-   * 排序只看 seen/lastSeen（群友行为）；打乱避免模型总挑到同一批而自我强化。
+   * 取给模型的候选表情：按 seen 降序取前 limit 张（群友发得最多的优先），再按 id 升序返回。
+   * 选取只看 seen/lastSeen（群友行为）；呈现顺序固定为 id 升序，保证提示词里的清单与
+   * send_reply 的 enum 稳定，提升前缀缓存命中率（洗牌会让每批前缀失效，且原「防自我强化」的
+   * 回路本就不存在——seen 只在群友发送时增长，模型选择不反馈）。
    * @param limit 候选数量，默认取配置 promptLimit
    */
   list(limit = config.stickers.promptLimit): Sticker[] {
-    const top = [...this.stickers.values()].sort((a, b) => b.seen - a.seen || b.lastSeen - a.lastSeen).slice(0, limit);
-    // Fisher–Yates 洗牌
-    for (let i = top.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [top[i], top[j]] = [top[j]!, top[i]!];
-    }
-    return top;
+    return [...this.stickers.values()]
+      .sort((a, b) => b.seen - a.seen || b.lastSeen - a.lastSeen)
+      .slice(0, limit)
+      .sort((a, b) => a.id - b.id);
   }
 
   /** 按编号查找表情（发送模型在 send_reply 的 stickers 里给出的编号时用）。 */

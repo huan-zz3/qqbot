@@ -46,8 +46,9 @@ export function createDecider(): Decider {
     state: DeciderState,
     questions: DeciderQuestions,
   ): Promise<Record<string, number>> {
-    // 通用 decider 请求体：只有 model / state / questions 三个字段。
-    const body = { model, state, questions };
+    // 通用 decider 请求体：只有 model / questions / state 三个字段。
+    // questions 是静态问题定义、state 每批变，state 放最后以命中前缀缓存（key 顺序即序列化顺序）。
+    const body = { model, questions, state };
     // 调试落盘：目录未配置时为空操作，失败不影响请求。
     dumpPrompt("decider", body);
     const response = await fetch(apiUrl, {

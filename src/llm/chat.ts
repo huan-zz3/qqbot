@@ -180,18 +180,18 @@ export async function completeChat(
   const { maxTokens = config.llm.maxTokens, json = false, temperature, timeoutMs, tools = [] } = opts;
   // 每次现解析 + 每次新建客户端：热重载零 stale 风险，构造无 IO（不做缓存）。
   const llm = resolveLlm(process.env);
-  const body: Record<string, unknown> = {
-    model: llm.model,
-    messages,
-    max_tokens: maxTokens,
-    stream: false,
-    // 思考强度由 provider 翻译成自己的参数（deepseek: thinking.type / commandcode: reasoning_effort）。
-    ...llm.provider.reasoningParams(llm.reasoning),
-  };
+  // body 的 key 顺序即服务端收到的顺序（SDK 的 FallbackEncoder 是裸 JSON.stringify，不重排）。
+  // messages 每批都变，放最后让前面所有静态段（model/tools/response_format…）可命中前缀缓存。
+  const body: Record<string, unknown> = { model: llm.model };
   // 可选字段按需提交，避免给服务端发送无意义的默认值。
   if (tools.length > 0) body.tools = tools;
   if (json) body.response_format = { type: "json_object" };
   if (temperature !== undefined) body.temperature = temperature;
+  body.max_tokens = maxTokens;
+  body.stream = false;
+  // 思考强度由 provider 翻译成自己的参数（deepseek: thinking.type / commandcode: reasoning_effort）。
+  Object.assign(body, llm.provider.reasoningParams(llm.reasoning));
+  body.messages = messages;
 
   // 调试落盘：目录未配置时为空操作，失败不影响请求。
   dumpPrompt("llm", body);

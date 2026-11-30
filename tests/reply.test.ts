@@ -147,7 +147,7 @@ test("system prompt injects the today-girl portrait only when present", () => {
   assert.match(withPortrait, /今天的「一日画像」/);
   assert.match(withPortrait, /纯属虚构/);
   assert.ok(withPortrait.includes(line));
-  // 位置：记忆段之后、materials 之前（这里以材料段作为后界）。
+  // 位置：静态块之后、materials 之前（这里以材料段作为后界）。
   const withMaterials = buildSystemPrompt({ ...base, todayGirl: [line], materials: "压缩包清单（测试用）" }, []);
   assert.ok(withMaterials.indexOf(line) < withMaterials.indexOf("压缩包清单（测试用）"));
 
@@ -261,6 +261,61 @@ test("identity and rules render as separate layers", () => {
   assert.doesNotMatch(empty, /必须遵守的人设与行为准则/);
 });
 
+// 段落按变更频率升序：静态块（身份/准则/机制/表情）→ 场景 → 画像 → 记忆 → 材料 → 时间 → 机制句。
+test("system prompt orders segments by change frequency", () => {
+  const ctx = {
+    scope: "group" as const,
+    sessionLabel: "测试群",
+    botName: "小猫",
+    personaIdentity: "是群里的一员。",
+    personaRules: "必须遵守：只回答游戏问题。",
+    records: [],
+    pending: new Set<never>(),
+    stickers: [{ id: 3, description: "猫猫叹气" }],
+    memories: ["李四：在北京工作"],
+    todayGirl: ["- 小明（QQ 12345）：画像：黑发。"],
+    now: Date.now(),
+    materials: "压缩包清单（测试用）",
+  };
+  const prompt = buildSystemPrompt(ctx, []);
+  assert.ok(prompt.indexOf("必须遵守的人设与行为准则") < prompt.indexOf("#"));
+  assert.ok(prompt.indexOf("#3 猫猫叹气") < prompt.indexOf("你记得的关于他们的事"));
+  assert.ok(prompt.indexOf("你记得的关于他们的事") < prompt.indexOf("现在是北京时间"));
+  assert.ok(prompt.indexOf("现在是北京时间") < prompt.indexOf("发送机制："));
+  // 场景句与时间拆成两段。
+  assert.ok(prompt.indexOf("你在QQ群「测试群」里。") > prompt.indexOf("#3 猫猫叹气"));
+  assert.ok(prompt.indexOf("你在QQ群「测试群」里。") < prompt.indexOf("现在是北京时间"));
+});
+
+// 静态前缀稳定性：只改时间时，公共前缀至少覆盖到时间句起点（前面整块静态区不受影响）；
+// 只改记忆时，公共前缀至少覆盖到记忆段起点（记忆之前的静态区全部一致）。
+test("static prefix stays stable when only now or memories change", () => {
+  const base = {
+    scope: "group" as const,
+    sessionLabel: "测试群",
+    botName: "小猫",
+    personaIdentity: "是群里的一员。",
+    personaRules: "必须遵守：只回答游戏问题。",
+    records: [],
+    pending: new Set<never>(),
+    stickers: [{ id: 3, description: "猫猫叹气" }],
+    memories: [],
+    now: Date.parse("2026-09-21T03:00:00Z"),
+  };
+  const commonPrefix = (a: string, b: string): number => {
+    let i = 0;
+    while (i < Math.min(a.length, b.length) && a[i] === b[i]) i += 1;
+    return i;
+  };
+  const a = buildSystemPrompt(base, []);
+  const b = buildSystemPrompt({ ...base, now: base.now + 3_600_000 }, []);
+  assert.ok(commonPrefix(a, b) >= a.indexOf("现在是北京时间"));
+
+  const withoutMemory = buildSystemPrompt(base, []);
+  const withMemory = buildSystemPrompt({ ...base, memories: ["李四：在北京工作"] }, []);
+  assert.ok(commonPrefix(withoutMemory, withMemory) >= withMemory.indexOf("你记得的关于他们的事"));
+});
+
 // 发送机制句必须落在 system 提示词最后一段：长人设/长记忆会稀释中段说明，模型容易直接开始写正文；
 // 末尾陈述「最终没调用 send_reply 只能按纯文本兜底（不带表情包）」，让模型清楚不调用的后果；
 // 无条件出现，措辞固定（挪回中段、或在它之后再加段落都会失败）。
@@ -296,6 +351,55 @@ test("system prompt ends with the send-mechanism statement", () => {
     // 按空行切段：最后一段必须正好是机制句（不是「包含」）。
     assert.equal(prompt.trimEnd().split(/\n{2,}/).at(-1), mechanism);
   }
+});
+
+// 强制生图轮的形态：extraInstructions 非空、只挂 generate_image 时，机制句仍必须是最后一段。
+test("system prompt keeps the mechanism last on a forced image round", () => {
+  const mechanism =
+    "发送机制：调用 send_reply 时，正文与表情包都取自它的参数；最终没有调用它时，系统只能按纯文本兜底发出正文（不带表情包）。";
+  const ctx = {
+    scope: "group" as const,
+    sessionLabel: "测试群",
+    botName: "小猫",
+    personaIdentity: "",
+    personaRules: "",
+    records: [],
+    pending: new Set<never>(),
+    stickers: [{ id: 3, description: "猫猫叹气" }],
+    memories: [],
+    now: Date.now(),
+    extraInstructions: "本轮只画图，不要写正文。",
+  };
+  const prompt = buildSystemPrompt(ctx, ["generate_image"]);
+  assert.ok(prompt.includes("本轮只画图，不要写正文。"));
+  assert.equal(prompt.trimEnd().split(/\n{2,}/).at(-1), mechanism);
+});
+
+// 挂满工具时的段落顺序：准则 → 表情包 → 场景句 → 记忆 → 时间 → 机制句。
+test("system prompt keeps segment order with every tool mounted", () => {
+  const ctx = {
+    scope: "group" as const,
+    sessionLabel: "测试群",
+    botName: "小猫",
+    personaIdentity: "是群里的一员。",
+    personaRules: "必须遵守：只回答游戏问题。",
+    records: [],
+    pending: new Set<never>(),
+    stickers: [{ id: 3, description: "猫猫叹气" }],
+    memories: ["李四：在北京工作"],
+    todayGirlPrompt: "功能说明（测试用）。",
+    todayGirl: ["- 小明（QQ 12345）：画像：黑发。"],
+    now: Date.now(),
+    materials: "压缩包清单（测试用）",
+    references: "本批消息里可作参考图的图片（按出现顺序编号；只有这些能用于改图）：\n#1 来自 张三 的图片",
+  };
+  const prompt = buildSystemPrompt(ctx, ["generate_image", "opencode", "send_client"], true);
+  assert.ok(prompt.indexOf("必须遵守的人设与行为准则") < prompt.indexOf("你收藏的表情包如下"));
+  assert.ok(prompt.indexOf("你收藏的表情包如下") < prompt.indexOf("你在"));
+  assert.ok(prompt.indexOf("你记得的关于他们的事") < prompt.indexOf("现在是北京时间"));
+  assert.ok(prompt.indexOf("现在是北京时间") < prompt.indexOf("发送机制"));
+  // 顺带守住三连空行问题：段落之间只有空行，不叠加。
+  assert.doesNotMatch(prompt, /\n{3,}/);
 });
 
 // 聊天记录格式：bot 自己的消息标注「小猫（你）」并显示 [时:分]（Asia/Shanghai，

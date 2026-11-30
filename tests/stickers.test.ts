@@ -6,7 +6,7 @@
  * - StickerStore：首次见到表情时下载 + 识图并收藏、并发/重复出现去重、按 base64 重发、
  *   商城表情按 mface 原样重发、超出上限时淘汰最少用的并从磁盘删文件、
  *   淘汰项转入归档后再次出现免识图（跨重启仍可复用）、归档按上限裁剪、mface 提升不下载、
- *   索引持久化（index.json / archive.json）与加载时清洗历史描述、候选列表按群友发送次数排序再打乱；
+ *   索引持久化（index.json / archive.json）与加载时清洗历史描述、候选列表按群友发送次数选取并按 id 升序呈现；
  * - cleanDescription：去掉识图描述里「没有文字/图中无文字」这类废话。
  *
  * 注意：config.ts 在 import 时读取 process.env，先设环境变量再动态 import 被测模块。
@@ -268,16 +268,19 @@ test("stored descriptions are cleaned on load", async () => {
   assert.equal(reloaded.list()[0]!.description, "一脸不爽");
 });
 
-// 候选排序只看 seen（群友发送次数）：a 被 bot 自己用了 10 次仍排不进前 2，取前 2 应得 b/c；
-// list() 每次打乱顺序——30 次调用中至少出现两种不同顺序（防止模型总挑同一批而自我强化）。
-test("sticker list is ranked by what people post, not by the bot's own use, and shuffled", async () => {
+// 候选选取只看 seen（群友发送次数）：a 被 bot 自己用了 10 次仍排不进前 2，取前 2 应得 b/c；
+// 呈现顺序固定为 id 升序（不再打乱），保证提示词清单与 send_reply 的 enum 稳定、提升前缀缓存命中率。
+test("sticker list is ranked by what people post, not by the bot's own use, and ordered by id", async () => {
   const { instance } = await store(300);
   for (const file of ["a.gif", "b.gif", "c.gif"]) await instance.observe(image(file));
   await instance.observe(image("b.gif"));
   await instance.observe(image("c.gif"));
   const a = instance.list().find((sticker) => sticker.key === "image:a.gif")!;
   for (let i = 0; i < 10; i++) await instance.toSegment(a);
-  assert.deepEqual(instance.list(2).map((sticker) => sticker.key).sort(), ["image:b.gif", "image:c.gif"]);
-  const orders = new Set(Array.from({ length: 30 }, () => instance.list().map((sticker) => sticker.id).join(",")));
-  assert.ok(orders.size > 1);
+  // 选取仍按 seen 降序：a 虽被 bot 用了 10 次仍被截掉。
+  assert.deepEqual(instance.list(2).map((sticker) => sticker.key), ["image:b.gif", "image:c.gif"]);
+  // 呈现顺序按 id 升序：重复调用结果完全一致（无随机洗牌）。
+  const first = instance.list().map((sticker) => sticker.id);
+  assert.deepEqual(first, [...first].sort((x, y) => x - y));
+  for (let i = 0; i < 5; i++) assert.deepEqual(instance.list().map((sticker) => sticker.id), first);
 });

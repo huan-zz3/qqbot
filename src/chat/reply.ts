@@ -74,9 +74,13 @@ function clock(time: number): string {
 }
 
 /**
- * 构建 system 提示词：身份 +（可选）独立的行为准则段落 + 场景 + 输出约定；
- * 按条件附加记忆、工具说明与表情包清单。代码不内置性格/行为文案。
- * 只交代事实，不写长度/语气规则、不给示例句——模型会照抄示例。
+ * 构建 system 提示词：身份 +（可选）独立的行为准则段落 + 静态机制说明 + 表情包清单 +
+ * 场景 + 按批注入的画像/记忆/材料/参考图 + 时间 + 追加指令，机制句永远最后。
+ *
+ * 段落按变更频率升序排列（全局静态 → 会话级 → 每天 → 每批 → 时间）以提升前缀缓存命中率：
+ * 服务端只认「从头连续一致」的前缀，任何一处变动会让其后全部作废，所以最易变的段落压到末尾。
+ * 机制句永远最后（有实测支撑，见 AGENTS.md）：人设与记忆会把中段说明稀释掉。
+ * 代码不内置性格/行为文案；只交代事实，不写长度/语气规则、不给示例句——模型会照抄示例。
  * @param toolNames 本次挂给模型的能力名（如 "opencode"）；按名追加事实说明。
  * @param searchEnabled 本次是否挂了 MCP 联网搜索工具；挂上才追加搜索/抓取的说明。
  */
@@ -91,31 +95,11 @@ export function buildSystemPrompt(ctx: ReplyContext, toolNames: string[], search
     // 行为准则独立成段：不塞进身份句，避免被稀释。
     lines.push("", "必须遵守的人设与行为准则：", ctx.personaRules);
   }
-  lines.push(
-    `你在${scene}里，现在是北京时间 ${now}。`,
-    "回复的每一行会作为一条单独的消息发出，QQ 不渲染 Markdown。",
-  );
+  // —— 静态机制说明：合并连成一片（条件项整段消失，不用占位符保序）——
+  lines.push("", "回复的每一行会作为一条单独的消息发出，QQ 不渲染 Markdown。");
   if (toolNames.length > 0) {
     // 只有真挂了其它工具才提这条机制；没挂就不提（避免模型空谈不存在的能力）。
     lines.push("send_reply 与其它工具出现在同一轮时会被忽略：可执行的普通工具会先执行，之后单独调用 send_reply 才会被采纳。");
-  }
-  if (ctx.memories.length > 0) {
-    lines.push("", "你记得的关于他们的事：", ...ctx.memories.map((memory) => `- ${memory}`), "");
-  }
-  if (ctx.todayGirlPrompt) {
-    // 功能说明：即使本批没有人拿到画像，也要让模型知道这个机制存在（否则被问起会瞎猜）。
-    lines.push("", ctx.todayGirlPrompt);
-  }
-  if (ctx.todayGirl && ctx.todayGirl.length > 0) {
-    lines.push(
-      "",
-      "今天的「一日画像」（系统按标签库随机生成，纯属虚构，不是对方的真实信息，不得据此断言或调侃其外貌/身份）：",
-      ...ctx.todayGirl,
-    );
-  }
-  if (ctx.materials) {
-    // 本批压缩包已在本地解压：只给事实（目录 + 文件清单 + 护栏），不含内容。
-    lines.push("", ctx.materials);
   }
   if (searchEnabled) {
     // 搜索/抓取结果只是外部参考，防提示注入。
@@ -133,13 +117,19 @@ export function buildSystemPrompt(ctx: ReplyContext, toolNames: string[], search
   }
   if (toolNames.includes("send_client")) {
     // 客户端分发说明：来自 config.agentClient.prompt（env 可覆盖）；没有这个工具就不提，避免模型空谈。
-    lines.push("", config.agentClient.prompt);
+    lines.push(config.agentClient.prompt);
   }
   if (toolNames.includes("generate_image")) {
-    // 生图说明：来自 config.gen.prompt（env 可覆盖）；参考图清单（本批有图才有）紧随其后。
+    // 生图说明：来自 config.gen.prompt（env 可覆盖）。
     lines.push(config.gen.prompt);
-    if (ctx.references) lines.push("", ctx.references);
   }
+  if (config.voice.enabled) {
+    // 语音标记说明：来自 config.voice.prompt（env 可覆盖）。
+    lines.push(config.voice.prompt);
+    // 语气词标签只在后端支持时给出，否则模型可能写出无效标签。
+    if (supportsTags()) lines.push(`可以在语音文本里写语气词标签：${VOICE_TAG_LIST}`);
+  }
+  // —— 表情包清单：全局、变更极罕见（按 id 升序，见 stickers.list()）——
   if (ctx.stickers.length > 0) {
     // 编号清单与 send_reply 的 stickers 参数一一对应。
     // 额外点明聊天记录里的 [表情包：…] 只是展示文字：历史里 bot 自己发过的表情包
@@ -151,12 +141,36 @@ export function buildSystemPrompt(ctx: ReplyContext, toolNames: string[], search
     );
     for (const sticker of ctx.stickers) lines.push(`#${sticker.id} ${sticker.description}`);
   }
-  if (config.voice.enabled) {
-    // 语音标记说明：来自 config.voice.prompt（env 可覆盖）。
-    lines.push("", config.voice.prompt);
-    // 语气词标签只在后端支持时给出，否则模型可能写出无效标签。
-    if (supportsTags()) lines.push(`可以在语音文本里写语气词标签：${VOICE_TAG_LIST}`);
+  // —— 会话级：场景句（时间另行挪到末尾）——
+  lines.push("", `你在${scene}里。`);
+  if (ctx.todayGirlPrompt) {
+    // 会话级功能说明：按群注入，紧跟场景句（放在全局静态块里会让各群前缀中段就分叉）。
+    // 即使本批没有人拿到画像也要注入，否则被问起会瞎猜。
+    lines.push("", ctx.todayGirlPrompt);
   }
+  // —— 天级：今日女友画像 ——
+  if (ctx.todayGirl && ctx.todayGirl.length > 0) {
+    lines.push(
+      "",
+      "今天的「一日画像」（系统按标签库随机生成，纯属虚构，不是对方的真实信息，不得据此断言或调侃其外貌/身份）：",
+      ...ctx.todayGirl,
+    );
+  }
+  // —— 每次回复后可能更新：长期记忆 ——
+  if (ctx.memories.length > 0) {
+    lines.push("", "你记得的关于他们的事：", ...ctx.memories.map((memory) => `- ${memory}`));
+  }
+  // —— 每批：压缩包清单、参考图清单 ——
+  if (ctx.materials) {
+    // 本批压缩包已在本地解压：只给事实（目录 + 文件清单 + 护栏），不含内容。
+    lines.push("", ctx.materials);
+  }
+  if (toolNames.includes("generate_image") && ctx.references) {
+    // 参考图清单只在挂了生图时才有意义（清单由生图工具的可选编号生成）。
+    lines.push("", ctx.references);
+  }
+  // —— 每批必变：时间（放最后一段之前，最大限度保住前缀）——
+  lines.push("", `现在是北京时间 ${now}。`);
   // 本轮追加指令放在机制句之前：机制句必须始终在最后（见下方注释）。
   if (ctx.extraInstructions) lines.push("", ctx.extraInstructions);
   // 机制句放最后：人设与记忆会把中段说明稀释掉，长文本请求下模型容易直接开始写正文。

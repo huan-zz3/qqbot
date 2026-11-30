@@ -19,16 +19,18 @@ process.env.DECIDER_TIMEOUT_MS = "1000";
 const { createDecider } = await import("../src/decider/client.js");
 
 // 捕获的请求，供断言检查。
-type Captured = { url: string; headers: Record<string, string>; body: unknown };
+type Captured = { url: string; headers: Record<string, string>; body: unknown; raw: string };
 
 /** 用固定响应替换 globalThis.fetch，返回捕获到的请求数组。 */
 function stubFetch(response: { ok: boolean; status: number; json?: unknown; text?: string }): Captured[] {
   const captured: Captured[] = [];
   globalThis.fetch = (async (url: string | URL, init: RequestInit) => {
+    const raw = String(init.body);
     captured.push({
       url: String(url),
       headers: (init.headers ?? {}) as Record<string, string>,
-      body: JSON.parse(String(init.body)),
+      body: JSON.parse(raw),
+      raw,
     });
     return {
       ok: response.ok,
@@ -52,12 +54,14 @@ test("posts model/state/questions with bearer auth", async () => {
   assert.equal(captured.length, 1);
   assert.equal(captured[0]!.url, "https://decider.test/v1/decide");
   assert.equal(captured[0]!.headers.Authorization, "Bearer test-key");
-  // 请求体只有 model / state / questions 三个字段。
+  // 请求体只有 model / questions / state 三个字段。
   assert.deepEqual(captured[0]!.body, {
     model: "test-model",
-    state: { chat: "g" },
     questions: { should_reply: { type: "noul", instructions: "reply?" } },
+    state: { chat: "g" },
   });
+  // key 顺序：questions（静态）在 state（每批变）之前，提升前缀缓存命中率。
+  assert.ok(captured[0]!.raw.indexOf('"questions"') < captured[0]!.raw.indexOf('"state"'));
 });
 
 test("only noul answers become probabilities", async () => {
