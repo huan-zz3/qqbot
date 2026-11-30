@@ -28,7 +28,7 @@ import { config, MEDIA_WAIT_MS, type ForceReplyGroup } from "../config.js";
 import { ConfigReloadError, reloadConfig, type ReloadResult } from "../config-reload.js";
 import type { ImageGenClient } from "../gen/client.js";
 import type { StyleBook } from "../gen/styles.js";
-import type { Tool } from "../llm/deepseek.js";
+import type { Tool } from "../llm/chat.js";
 import { logger } from "../logger.js";
 import { synthesizeSpeech } from "../llm/tts.js";
 import type { ModerationHandoff } from "../moderation/handoff.js";

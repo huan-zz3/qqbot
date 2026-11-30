@@ -75,7 +75,7 @@ const adminMessage = (text: string) => ({
 function setup(answer: unknown, learned: string[], withPower = false) {
   // 假 DeepSeek：任何请求都返回固定文本「嗯」。
   globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ choices: [{ message: { content: "嗯" } }] }), { status: 200 })) as typeof fetch;
+    new Response(JSON.stringify({ choices: [{ message: { content: "嗯" } }] }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
   const memory = new MemoryStore(join(tmpdir(), `qqbot-scope-${process.pid}-${nextId}.json`), async (_system, user) => {
     learned.push(user);
     return answer;

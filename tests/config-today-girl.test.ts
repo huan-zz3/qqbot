@@ -28,7 +28,6 @@ function reset(): void {
   }
   delete process.env.GEN_ENABLED;
   delete process.env.GEN_API_BASE_URL;
-  delete process.env.GEN_DIRECTOR_MODEL;
   process.env.BOT_GROUPS = "100,200";
 }
 
@@ -36,7 +35,6 @@ function reset(): void {
 function enableGen(): void {
   process.env.GEN_ENABLED = "true";
   process.env.GEN_API_BASE_URL = "http://127.0.0.1:1";
-  process.env.GEN_DIRECTOR_MODEL = "director-model";
 }
 
 test("默认值：关闭、04 点切日、recipes=[photo]、默认文案与路径", () => {

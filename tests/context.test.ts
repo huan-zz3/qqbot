@@ -60,7 +60,7 @@ test("both windows include a speaker's older messages via per-speaker guarantee"
   globalThis.fetch = (async (_url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body));
     prompts.push(body.messages.at(-1).content);
-    return new Response(JSON.stringify({ choices: [{ message: { content: "好" } }] }), { status: 200 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: "好" } }] }), { status: 200, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
 
   const client = {

@@ -1,0 +1,175 @@
+/**
+ * providers.ts —— 「OpenAI 兼容 provider」注册表与解析（纯逻辑，可单测）。
+ *
+ * 为什么单独一层：回复模型、记忆整理、历史补学、生图导演都打同一种 /chat/completions，
+ * 只有一个 provider、一个模型在跑。把它抽出来是为了让「换后端」只改一行 `.env`
+ * （`LLM_PROVIDER`），而不是散落在各处的硬编码。
+ *
+ * 设计取舍：
+ * - 覆盖项按 provider 分开（`DEEPSEEK_BASE_URL` / `COMMANDCODE_BASE_URL` …），不提供泛化的
+ *   `LLM_BASE_URL`。否则切换 provider 时旧端点会被沿用到新 provider 上，「切一行」就不成立。
+ * - 思考强度是统一词表（off/low/medium/high），各 provider 自己翻译成自己的参数：
+ *   deepseek 用 `thinking.type`（只有开/关两档，故只允许 off|high），
+ *   commandcode 用 `reasoning_effort`。翻译结果直接 spread 进请求体，未知字段原样透传。
+ * - 本模块只读环境、不发请求、不抛除「未知 provider」之外的错；合法性校验在
+ *   config-validate.ts（它负责把非法值变成启动失败或整批拒绝重载）。
+ * - 绝不把 apiKey 放进任何日志文案（describeLlm 只拼 provider/model/reasoning）。
+ * - **本模块不做任何 import**：config.ts 需要 import PROVIDERS 来登记键名，若这里再（经
+ *   logger）间接 import config，就会形成 config ⇄ providers 的循环，`config` 顶层
+ *   `buildConfig()` 会在 PROVIDERS 初始化前读它而崩。日志类辅助（warnIfNoImages）放在
+ *   llm/no-images.ts。
+ */
+
+/** 统一的思考强度词表：provider 各自翻译成自己的参数。 */
+export type ReasoningLevel = "off" | "low" | "medium" | "high";
+
+/** 全部思考强度（顺序即文档展示顺序）。 */
+export const REASONING_LEVELS = ["off", "low", "medium", "high"] as const;
+
+/** 一个 OpenAI 兼容 provider 的静态描述（不含任何运行时值）。 */
+export type ProviderSpec = {
+  /** 名字，即 `LLM_PROVIDER` 的取值。 */
+  name: string;
+  /** 默认端点（不含末尾斜杠）。 */
+  baseUrl: string;
+  /** 默认模型名。 */
+  model: string;
+  /** 密钥所在的 env 名。 */
+  apiKeyEnv: string;
+  /** 端点覆盖项所在的 env 名。 */
+  baseUrlEnv: string;
+  /** 模型覆盖项所在的 env 名。 */
+  modelEnv: string;
+  /** 是否接受图像输入（决定带参考图时能不能用导演）。 */
+  supportsImages: boolean;
+  /** 把统一思考强度翻译成该 provider 的请求体字段。 */
+  reasoningParams(level: ReasoningLevel): Record<string, unknown>;
+};
+
+/**
+ * 已登记的 provider。只放真正要用的两个：
+ * - deepseek：官方端点，只收文本、只有开/关思考；
+ * - commandcode：聚合端点，收图、思考强度可细分。
+ */
+export const PROVIDERS: Record<string, ProviderSpec> = {
+  deepseek: {
+    name: "deepseek",
+    baseUrl: "https://api.deepseek.com",
+    model: "deepseek-flash",
+    apiKeyEnv: "DEEPSEEK_API_KEY",
+    baseUrlEnv: "DEEPSEEK_BASE_URL",
+    modelEnv: "DEEPSEEK_MODEL",
+    supportsImages: false,
+    // DeepSeek 只有「开/关」：非 off 一律按最高档处理（词表里 deepseek 只放行 off|high）。
+    reasoningParams: (level) => ({ thinking: { type: level === "off" ? "disabled" : "enabled" } }),
+  },
+  commandcode: {
+    name: "commandcode",
+    baseUrl: "https://api.commandcode.ai/provider/v1",
+    model: "deepseek/deepseek-v4.1-flash",
+    apiKeyEnv: "COMMANDCODE_API_KEY",
+    baseUrlEnv: "COMMANDCODE_BASE_URL",
+    modelEnv: "COMMANDCODE_MODEL",
+    supportsImages: true,
+    reasoningParams: (level) => ({ reasoning_effort: level }),
+  },
+};
+
+/** 未配置 `LLM_PROVIDER` 时的默认 provider（保持既有部署「什么都不改就照旧」）。 */
+export const DEFAULT_PROVIDER = "deepseek";
+
+/** 解析后的运行期配置：各字段都已定值，可直接用来构造客户端与拼请求体。 */
+export type ResolvedLlm = {
+  /** provider 的名字与静态描述。 */
+  provider: ProviderSpec;
+  /** 端点（已去末尾斜杠）。 */
+  baseUrl: string;
+  /** 模型名。 */
+  model: string;
+  /** 密钥；未配置时为空串（由校验层报错，这里不抛）。 */
+  apiKey: string;
+  /** 统一的思考强度。 */
+  reasoning: ReasoningLevel;
+  /** 是否接受图像输入（= provider.supportsImages）。 */
+  supportsImages: boolean;
+};
+
+/** 去掉 URL 末尾的所有斜杠，避免拼出双斜杠路径。 */
+export function stripTrailingSlash(url: string): string {
+  return url.replace(/\/+$/, "");
+}
+
+/**
+ * 按环境变量解析出当前 provider。每次调用都现读，`/重载` 后立即生效。
+ *
+ * @param env 环境变量表（生产传 process.env，测试传构造对象）
+ * @throws 未知 provider 名 —— 调用方须先自行确认名字合法（config-validate.ts 就是这么做的）
+ */
+export function resolveLlm(env: Record<string, string | undefined>): ResolvedLlm {
+  const name = env.LLM_PROVIDER?.trim() || DEFAULT_PROVIDER;
+  const provider = PROVIDERS[name];
+  if (!provider) {
+    throw new Error(`未知的 LLM_PROVIDER：${name}（可用：${Object.keys(PROVIDERS).join("/")}）`);
+  }
+  // 思考强度空串按 off；非法值也按 off（校验层负责报错，这里不拦）。
+  const raw = env.LLM_REASONING?.trim();
+  const reasoning = (REASONING_LEVELS as readonly string[]).includes(raw ?? "") ? (raw as ReasoningLevel) : "off";
+  return {
+    provider,
+    baseUrl: stripTrailingSlash(env[provider.baseUrlEnv]?.trim() || provider.baseUrl),
+    model: env[provider.modelEnv]?.trim() || provider.model,
+    apiKey: env[provider.apiKeyEnv]?.trim() ?? "",
+    reasoning,
+    supportsImages: provider.supportsImages,
+  };
+}
+
+/** 某 provider 允许的思考强度：deepseek 只有开/关两档，其余 provider 全词表可用。 */
+export function reasoningLevelsFor(providerName: string): readonly ReasoningLevel[] {
+  return providerName === "deepseek" ? ["off", "high"] : REASONING_LEVELS;
+}
+
+/** 一行可读摘要（进启动日志）；刻意不含密钥。 */
+export function describeLlm(resolved: ResolvedLlm): string {
+  return `${resolved.provider.name}/${resolved.model}(reasoning=${resolved.reasoning})`;
+}
+
+/**
+ * 找出仍然留在环境里的「已删除变量」并给出改写建议。
+ * 这些键**不生效**（全量重构不做旧兼容），返回它们只是为了让启动日志如实提示，
+ * 避免 DEEPSEEK_MAX_TOKENS 这类值被静默丢弃、质量无声下降。
+ *
+ * 只在值非空（trim 后）时报；密钥类旧键只报键名，绝不带出值。
+ *
+ * @param env 环境变量表
+ * @returns 逐条可读提示；没有旧键时为空数组
+ */
+export function deprecatedEnvWarnings(env: Record<string, string | undefined>): string[] {
+  const warnings: string[] = [];
+  const present = (key: string): string => env[key]?.trim() ?? "";
+
+  // 有直接替代项的旧键：给出新键名，并把旧值带出来让用户看见被丢弃的是什么。
+  const renamed: Array<[string, string, ((value: string) => string)?]> = [
+    ["DEEPSEEK_THINKING", "LLM_REASONING", (value) => (value === "true" ? "high" : "off")],
+    ["DEEPSEEK_MAX_TOKENS", "LLM_MAX_TOKENS"],
+    ["DEEPSEEK_TEMPERATURE", "LLM_TEMPERATURE"],
+    ["DEEPSEEK_TIMEOUT_MS", "LLM_TIMEOUT_MS"],
+  ];
+  for (const [oldKey, newKey, hint] of renamed) {
+    const value = present(oldKey);
+    if (!value) continue;
+    const detail = hint ? `；旧值 ${value} 对应 ${newKey}=${hint(value)}` : `（当前 .env 里仍是旧值 ${value}）`;
+    warnings.push(`${oldKey} 已删除且不再生效，请改写为 ${newKey}${detail}`);
+  }
+
+  // 导演已并入回复模型：旧导演键没有对应项；密钥类只报键名，绝不带出值。
+  const directorKeys = ["GEN_DIRECTOR_BASE_URL", "GEN_DIRECTOR_API_KEY", "GEN_DIRECTOR_MODEL"];
+  for (const key of directorKeys) {
+    if (!present(key)) continue;
+    warnings.push(
+      `${key} 已删除且不再生效：导演已改为与回复模型共用 LLM_PROVIDER；要带参考图改图请把 LLM_PROVIDER 切到收图的 provider`,
+    );
+  }
+
+  return warnings;
+}

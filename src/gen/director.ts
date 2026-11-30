@@ -1,17 +1,17 @@
 /**
  * director.ts —— 导演 LLM：把中文风格要求与画面描述（可带参考图）改写成一段英文绘图提示词。
  *
- * 走 OpenAI 兼容的 /chat/completions；端点/密钥留空时回退 DEEPSEEK_*（DeepSeek 不支持
- * 图像输入，所以带参考图且未配 GEN_DIRECTOR_BASE_URL 时调用方应先经 shouldSkipDirector
- * 跳过导演、改用 buildFallbackPrompt）。模型必须显式配置（GEN_DIRECTOR_MODEL）。
- * 全部配置在 runDirector 内现读（热生效），不做构造期快照；失败不重试，交调用方兜底。
+ * 导演与回复模型共用同一个 OpenAI 兼容 provider（端点/模型/密钥随 LLM_PROVIDER 走，
+ * 见 llm/providers.ts 与 llm/chat.ts 的 completeChat），不再有独立的导演端点/密钥/模型。
+ * provider 不收图时（当前 deepseek），带参考图的调用方应先经 shouldSkipDirector 跳过导演、
+ * 改用 buildFallbackPrompt。全部配置在 runDirector 内现读（热生效），不做构造期快照；
+ * 失败不重试，交调用方兜底。
  */
-import { fetch as undiciFetch, type RequestInit as UndiciRequestInit } from "undici";
-
 import { config, DEFAULT_TODAY_GIRL_DIRECTOR_PROMPT } from "../config.js";
 import { logger } from "../logger.js";
 import { dataUrl } from "../chat/media.js";
-import { dispatcherFor } from "../proxy.js";
+import { completeChat } from "../llm/chat.js";
+import { resolveLlm } from "../llm/providers.js";
 
 /**
  * 一次导演改写：中文风格要求全文 + 主模型给的中文绘图提示词 + 可选参考图。
@@ -111,87 +111,41 @@ export function buildFallbackPrompt(styleText: string, userPrompt: string, tags?
   return buildSections(styleText, userPrompt, "画面内容", tags, negative);
 }
 
-/** 是否应跳过导演：带参考图且未配 GEN_DIRECTOR_BASE_URL（回退 DeepSeek 不收图，必 400）。 */
+/** 是否应跳过导演：带参考图且当前 provider 不收图（会 400，必须直拼）。 */
 export function shouldSkipDirector(hasReference: boolean): boolean {
-  return hasReference && !config.gen.director.baseUrl;
+  if (!hasReference) return false;
+  return !resolveLlm(process.env).supportsImages;
 }
-
-/** /chat/completions 原始响应中本模块用到的字段，其余忽略。 */
-type DirectorResponse = {
-  choices?: Array<{ message?: { content?: string | null }; finish_reason?: string | null }>;
-};
 
 /** 跑一次导演：把中文风格与描述改写成英文提示词；失败抛 DirectorError，不重试。 */
 export async function runDirector(input: DirectorInput): Promise<string> {
-  // 每次现读（热生效）；端点/密钥留空回退 DEEPSEEK_*。
+  // 每次现读（热生效）。
   const director = config.gen.director;
-  const baseUrl = (director.baseUrl || config.deepseek.baseUrl).replace(/\/+$/, "");
-  const apiKey = director.apiKey || config.deepseek.apiKey;
-  const model = director.model;
-  if (!model) {
-    logger.warn("[gen] 导演失败", "导演模型未配置（GEN_DIRECTOR_MODEL）");
-    throw new DirectorError("导演模型未配置（GEN_DIRECTOR_MODEL）");
-  }
   logger.info("[gen] 导演开始", input.reference ? "参考图" : "无参考图");
   // 只有今日女友路径（传了 tags/negative）换用专用 system；旧两条路径继续用 GEN_DIRECTOR_PROMPT。
   const tagged = usesTaggedTemplate(input);
   const system = tagged
     ? config.todayGirl.directorPrompt || DEFAULT_TODAY_GIRL_DIRECTOR_PROMPT
     : director.prompt;
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-  const body = JSON.stringify({
-    model,
-    messages: buildDirectorMessages(input, system),
-    max_tokens: director.maxTokens,
-    stream: false,
-  });
-  let response: Response;
-  // 内网导演端点直连绕过全局代理（与 gen/client.ts 同一取舍）；公网端点 dispatcherFor
-  // 返回 undefined，沿用全局 fetch 与全局代理。directAgent 与内置 fetch 协议不兼容
-  // （见 proxy.ts），命中时用同源的 undici fetch 消费；undici 8 的 RequestInit/Response
-  // 与全局类型不同源（运行时同构），经 unknown 断言桥接（不用 any）。
-  const url = `${baseUrl}/chat/completions`;
-  const init: RequestInit = {
-    method: "POST",
-    headers,
-    body,
-    signal: AbortSignal.timeout(director.timeoutMs),
-  };
-  const dispatcher = dispatcherFor(url);
+  let response;
   try {
-    if (dispatcher) {
-      const undiciInit = { ...init, dispatcher } as unknown as UndiciRequestInit;
-      response = (await undiciFetch(url, undiciInit)) as unknown as Response;
-    } else {
-      response = await fetch(url, init);
-    }
+    response = await completeChat(buildDirectorMessages(input, system), {
+      maxTokens: director.maxTokens,
+      timeoutMs: director.timeoutMs,
+    });
   } catch (error) {
-    // 网络异常（含超时中止）：message 压空白截断；不把 cause 拼进文案，不重试。
+    // 已经是可转告的错误就原样抛；其余（含 SDK 的 APIError / 网络异常）包一层。
+    if (error instanceof DirectorError) throw error;
+    // 网络异常与非 2xx 都可能落在这里：message 压空白截断；不把 cause 拼进文案，不重试。
     const brief = (error as Error).message.replace(/\s+/g, " ").slice(0, 120);
     logger.warn("[gen] 导演失败", brief);
     throw new DirectorError(`导演请求失败：${brief}`);
   }
-  if (!response.ok) {
-    const text = await response.text().catch(() => "");
-    // 完整响应只在 debug 留档；错误文案只带压空白后的前 120 字符。
-    logger.debug("[gen] 导演非 2xx 完整响应", response.status, text);
-    const brief = text.replace(/\s+/g, " ").slice(0, 120);
-    logger.warn("[gen] 导演失败", String(response.status), brief);
-    throw new DirectorError(`导演请求失败 (${response.status}): ${brief}`);
-  }
-  const text = await response.text();
-  let parsed: DirectorResponse | undefined;
-  try {
-    parsed = JSON.parse(text) as DirectorResponse;
-  } catch {
-    parsed = undefined;
-  }
-  const choice = parsed?.choices?.[0];
-  // 结构异常不静默：缺 choices/message（含响应不是 JSON）带原始响应前 200 字符便于定位。
+  const choice = response.choices?.[0];
+  // 结构异常不静默：缺 choices/message 带响应摘要便于定位。
   if (!choice?.message) {
-    logger.warn("[gen] 导演失败", "响应缺少 choices/message", text.slice(0, 200));
-    throw new DirectorError(`导演响应缺少 choices/message：${text.slice(0, 200)}`);
+    logger.warn("[gen] 导演失败", "响应缺少 choices/message");
+    throw new DirectorError("导演响应缺少 choices/message");
   }
   // 半截提示词不可用：直接失败，不截着用。
   if (choice.finish_reason === "length") {

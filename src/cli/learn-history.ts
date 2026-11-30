@@ -10,7 +10,7 @@
 import { config } from "../config.js";
 import { MemoryStore } from "../chat/memory.js";
 import type { ChatRecord } from "../chat/history.js";
-import { completeJson } from "../llm/deepseek.js";
+import { completeJson } from "../llm/chat.js";
 import { NapcatClient } from "../napcat/client.js";
 import { renderSegments, toSegments } from "../napcat/message.js";
 import type { MessageEvent } from "../napcat/types.js";

@@ -18,7 +18,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 import { errorText } from "../errors.js";
-import type { Tool } from "../llm/deepseek.js";
+import type { Tool } from "../llm/chat.js";
 import { logger } from "../logger.js";
 
 /** 连接参数；由 config.search 提供。 */

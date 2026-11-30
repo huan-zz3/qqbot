@@ -7,9 +7,9 @@
  * - cleanDirectorOutput：代码围栏（带/不带语言标记、无换行）、首尾成对引号（含中文引号、
  *   单边保留）、多行压单空格、空输入；
  * - buildFallbackPrompt 两段直拼；
- * - shouldSkipDirector：只有「带参考图且未配 GEN_DIRECTOR_BASE_URL」才跳过；
+ * - shouldSkipDirector：带参考图且当前 provider 不收图（默认 deepseek）才跳过；
  * - runDirector：POST /chat/completions（model/max_tokens/stream 正确、无 temperature），
- *   GEN_DIRECTOR_API_KEY 为空时 Authorization 回退 DEEPSEEK_API_KEY；返回清洗后文本；
+ *   端点/模型/密钥随 LLM_PROVIDER（默认 deepseek）走；返回清洗后文本；
  * - 非 2xx 抛 DirectorError（含状态码、<200 字符、不含完整响应体）；finish_reason=length
  *   抛「截断」错误。
  *
@@ -25,13 +25,11 @@ const server = http.createServer();
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const port = (server.address() as { port: number }).port;
 
-// 必须在 import director.js（间接 import config.js）之前设置；GEN_DIRECTOR_API_KEY
-// 留空验证「回退 DEEPSEEK_API_KEY」。
+// 必须在 import director.js（间接 import config.js）之前设置：导演与回复模型共用同一个
+// provider（默认 deepseek），把 DEEPSEEK_BASE_URL 指向本地 server 以驱动请求。
 process.env.GEN_ENABLED = "true";
 process.env.GEN_API_BASE_URL = `http://127.0.0.1:${port}`;
-process.env.GEN_DIRECTOR_BASE_URL = `http://127.0.0.1:${port}`;
-process.env.GEN_DIRECTOR_API_KEY = "";
-process.env.GEN_DIRECTOR_MODEL = "director-model";
+process.env.DEEPSEEK_BASE_URL = `http://127.0.0.1:${port}`;
 process.env.DEEPSEEK_API_KEY = "dk";
 
 const { config, DEFAULT_TODAY_GIRL_DIRECTOR_PROMPT } = await import("../src/config.js");
@@ -200,18 +198,10 @@ test("runDirector：传 tags 时 system 是今日女友默认提示词，不传�
   assert.equal(legacy.messages[0].content, config.gen.director.prompt);
 });
 
-test("shouldSkipDirector：仅「带参考图且未配 GEN_DIRECTOR_BASE_URL」时跳过", () => {
-  // env 已把 GEN_DIRECTOR_BASE_URL 指向本地 server。
-  assert.equal(shouldSkipDirector(true), false);
+test("shouldSkipDirector：跟随当前 provider 是否支持图像输入（默认 deepseek 不收图）", () => {
+  // 默认 provider 是 deepseek（supportsImages=false）：带参考图必须跳过导演。
+  assert.equal(shouldSkipDirector(true), true);
   assert.equal(shouldSkipDirector(false), false);
-  const prev = config.gen.director.baseUrl;
-  config.gen.director.baseUrl = "";
-  try {
-    assert.equal(shouldSkipDirector(true), true);
-    assert.equal(shouldSkipDirector(false), false);
-  } finally {
-    config.gen.director.baseUrl = prev;
-  }
 });
 
 test("runDirector 成功：POST /chat/completions、model/max_tokens 正确、Bearer 正确、返回清洗后文本", async () => {
@@ -225,10 +215,10 @@ test("runDirector 成功：POST /chat/completions、model/max_tokens 正确、Be
   const req = captured[0]!;
   assert.equal(req.method, "POST");
   assert.equal(req.url, "/chat/completions");
-  // GEN_DIRECTOR_API_KEY 留空 → 回退 DEEPSEEK_API_KEY=dk。
+  // 密钥取自当前 provider（默认 deepseek）的 DEEPSEEK_API_KEY=dk。
   assert.equal(req.headers.authorization, "Bearer dk");
   const body = JSON.parse(req.body.toString("utf8"));
-  assert.equal(body.model, "director-model");
+  assert.equal(body.model, "deepseek-flash");
   assert.equal(body.max_tokens, 1024);
   assert.equal(body.stream, false);
   assert.equal("temperature" in body, false);
@@ -265,7 +255,7 @@ test("runDirector finish_reason=length：抛「截断」DirectorError", async ()
   );
 });
 
-test("runDirector 在 GEN_DIRECTOR_API_KEY 为空时回退 DEEPSEEK_API_KEY", async () => {
+test("runDirector 使用当前 provider 的密钥（默认 DEEPSEEK_API_KEY）", async () => {
   const captured = serve((_item, respond) =>
     respond(200, JSON.stringify({ choices: [{ message: { content: "ok prompt" }, finish_reason: "stop" }] })),
   );

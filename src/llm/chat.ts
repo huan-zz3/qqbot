@@ -1,24 +1,32 @@
 /**
- * deepseek.ts —— 回复模型 deepseek-flash 的底层调用封装：聊天补全（含工具循环）、JSON 输出。
+ * chat.ts —— 回复模型的底层调用封装：聊天补全（含工具循环）、JSON 输出、原始请求。
+ *
+ * 为什么是这一层：
+ * - 具体后端由 `LLM_PROVIDER` 决定（见 llm/providers.ts），本模块只消费 resolveLlm 的结果，
+ *   自己不认得任何 provider 名；端点/模型/密钥/思考强度全部来自那一层。
+ * - HTTP 交给 `openai` SDK，但刻意用 `client.post("/chat/completions")` 而不是
+ *   `chat.completions.create`：body 由本模块原样构造，SDK 不做参数清洗，于是 provider 的
+ *   专有字段（`thinking` / `reasoning_effort`）和响应里的 `reasoning_content` 都原样透传，
+ *   请求体与手写 fetch 时逐字节一致，prompt-dump 落盘的仍是真正发出去的字节。
+ * - 客户端**不做缓存**：每次请求 `new OpenAI(...)`。构造无 IO，热重载零 stale 风险。
+ * - 思考强度是统一词表，各 provider 自己翻译成请求参数（`reasoningParams`）。
  *
  * 关键概念：
- * - 回复只用 deepseek-flash 一个模型（DEEPSEEK_MODEL 硬编码），不做模型切换或降级；
- *   图像识别是另一个独立后端（src/llm/vision.ts），与本模块互不引用；
  * - 工具循环 chatWithTools：模型可多轮调用工具，直到给出纯文本或调用常驻「终局工具」为止；
  *   工具按「组」各自计数，每组最多提供自己上限的轮数（SEARCH_MAX_TOOL_ROUNDS /
  *   OPENCODE_MAX_TOOL_ROUNDS）；某组用满只撤该组，全部组用满仍保留终局工具，迫使模型收尾；
- * - DeepSeek 的坑：挂了工具时，前序 assistant 回合的 reasoning_content 必须原样回传，
- *   否则接口会以 400 拒绝请求（见 chatWithTools 中 assistant 消息的构造）；
+ * - 坑：挂了工具时，前序 assistant 回合的 reasoning_content 必须原样回传，否则接口会以 400
+ *   拒绝请求（见 chatWithTools 中 assistant 消息的构造）。思考开启时这条必踩；
  * - JSON 模式 completeJson：提示词本身必须提到 JSON；模型偶尔输出畸形 JSON，失败重试一次。
- *
- * 依赖 config.deepseek（apiKey、baseUrl、超时、thinking、maxTokens、temperature）。
  */
+import OpenAI from "openai";
+import { fetch as undiciFetch } from "undici";
+
 import { config } from "../config.js";
 import { logger } from "../logger.js";
+import { dispatcherFor } from "../proxy.js";
 import { dumpPrompt } from "../prompt-dump.js";
-
-/** 硬编码的模型名：全项目唯一使用的模型，不提供其它模型或降级路径。 */
-export const DEEPSEEK_MODEL = "deepseek-flash";
+import { resolveLlm } from "./providers.js";
 
 /**
  * 工具额度用尽那一轮追加给模型的收尾指令（user 消息）。
@@ -68,13 +76,22 @@ export type ToolCall = {
 };
 
 /**
+ * 多模态内容块：图片用 image_url（URL 或 data URL），文本用 text。
+ * user 消息允许是这种数组，导演带参考图时就走它。
+ */
+export type ChatContentPart =
+  | { type: "image_url"; image_url: { url: string } }
+  | { type: "text"; text: string };
+
+/**
  * 发给 /chat/completions 的消息联合类型（OpenAI 兼容）。
+ * - user 的 content 可以是纯文本，也可以是内容块数组（带图时）；
  * - tool 消息通过 tool_call_id 与对应 assistant 消息的 tool_calls 一一对应；
  * - assistant 的 reasoning_content 在挂了工具时必须原样回传（见 chatWithTools）。
  */
 export type ChatMessage =
   | { role: "system"; content: string }
-  | { role: "user"; content: string }
+  | { role: "user"; content: string | ChatContentPart[] }
   | { role: "assistant"; content: string | null; reasoning_content?: string; tool_calls?: ToolCall[] }
   | { role: "tool"; tool_call_id: string; content: string };
 
@@ -108,7 +125,7 @@ export type ToolGroup = {
 };
 
 /** /chat/completions 原始响应中本模块用到的字段，其余忽略。 */
-type CompletionResponse = {
+export type CompletionResponse = {
   choices?: Array<{
     message?: { content?: string | null; reasoning_content?: string; tool_calls?: ToolCall[] };
     finish_reason?: string;
@@ -116,30 +133,60 @@ type CompletionResponse = {
   usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_cache_hit_tokens?: number };
 };
 
-/** complete() 的可选参数：输出上限、是否 JSON 模式、采样温度。 */
-type CompleteOptions = { maxTokens?: number; json?: boolean; temperature?: number };
+/** completeChat() 的可选参数：本轮工具、输出上限、是否 JSON 模式、采样温度、超时。 */
+export type CompleteOptions = {
+  tools?: ToolDefinition[];
+  maxTokens?: number;
+  json?: boolean;
+  temperature?: number;
+  timeoutMs?: number;
+};
 
 /**
- * 发起一次非流式的 /chat/completions 请求并返回原始响应。
- * 只负责拼装请求与基础错误处理（非 2xx 抛错并带上截断的响应体），不解析业务语义、不重试。
+ * 给 SDK 用的 fetch：双协议包装。
+ *
+ * 为什么需要它：npm undici 的 Agent 不能塞进 Node 内置 fetch（协议墙见 proxy.ts 的
+ * directAgent 注释）。配了代理且目标是内网时 dispatcherFor 会返回那个 Agent，此时必须用
+ * 同源的 undici fetch 消费；其余情况转发给**当次**的 globalThis.fetch——刻意不持有引用，
+ * 否则测试替换 globalThis.fetch 的桩不会生效。
+ */
+const llmFetch: typeof fetch = async (input, init) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const dispatcher = dispatcherFor(url);
+  if (dispatcher) {
+    // 命中内网直连：换 undici fetch 消费该 dispatcher。undici 8 的 RequestInit/Response
+    // 与全局类型不同源（运行时同构），经 unknown 断言桥接（不用 any）。
+    const undiciInit = { ...(init ?? {}), dispatcher } as unknown;
+    return (await undiciFetch(input as never, undiciInit as never)) as unknown as Response;
+  }
+  return globalThis.fetch(input, init);
+};
+
+/**
+ * 发起一次非流式的 /chat/completions 请求并返回原始响应（已解析 JSON）。
+ * 只负责拼装请求与基础错误处理，不解析业务语义、不重试。
+ *
+ * body 由本模块自己构造并经 `client.post` 原样发出：SDK 不做参数清洗，provider 专有字段
+ * 全部透传；`dumpPrompt` 记录的也就是这份 body。
  *
  * @param messages 完整对话上下文
- * @param tools 本轮提供给模型的工具定义；空数组表示不挂工具
- * @param options maxTokens 默认取 config.deepseek.maxTokens；未传 temperature 时不提交该字段
+ * @param opts maxTokens 默认取 config.llm.maxTokens；未传 temperature 时不提交该字段
  * @returns 原始响应（由调用方读取 choices / usage）
  */
-async function complete(
+export async function completeChat(
   messages: ChatMessage[],
-  tools: ToolDefinition[],
-  { maxTokens = config.deepseek.maxTokens, json = false, temperature }: CompleteOptions = {},
+  opts: CompleteOptions = {},
 ): Promise<CompletionResponse> {
-  // thinking 由 DEEPSEEK_THINKING 控制；开启时模型会产生 reasoning_content。
+  const { maxTokens = config.llm.maxTokens, json = false, temperature, timeoutMs, tools = [] } = opts;
+  // 每次现解析 + 每次新建客户端：热重载零 stale 风险，构造无 IO（不做缓存）。
+  const llm = resolveLlm(process.env);
   const body: Record<string, unknown> = {
-    model: DEEPSEEK_MODEL,
+    model: llm.model,
     messages,
     max_tokens: maxTokens,
-    thinking: { type: config.deepseek.thinking ? "enabled" : "disabled" },
     stream: false,
+    // 思考强度由 provider 翻译成自己的参数（deepseek: thinking.type / commandcode: reasoning_effort）。
+    ...llm.provider.reasoningParams(llm.reasoning),
   };
   // 可选字段按需提交，避免给服务端发送无意义的默认值。
   if (tools.length > 0) body.tools = tools;
@@ -149,23 +196,24 @@ async function complete(
   // 调试落盘：目录未配置时为空操作，失败不影响请求。
   dumpPrompt("llm", body);
 
-  // 去掉 baseUrl 末尾斜杠，避免拼出双斜杠路径。
-  const response = await fetch(`${config.deepseek.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${config.deepseek.apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-    // 请求级超时：超时中止请求并抛错。
-    signal: AbortSignal.timeout(config.deepseek.timeoutMs),
+  const client = new OpenAI({
+    apiKey: llm.apiKey,
+    baseURL: llm.baseUrl,
+    // SDK 默认重试 2 次、超时 10 分钟，都必须覆盖，否则与手写 fetch 的行为漂移。
+    maxRetries: 0,
+    timeout: timeoutMs ?? config.llm.timeoutMs,
+    fetch: llmFetch,
   });
-  if (!response.ok) {
-    // 响应体截断到 500 字符，便于在错误信息里定位服务端问题。
-    const text = await response.text().catch(() => "");
-    throw new Error(`DeepSeek 请求失败 (${response.status}): ${text.slice(0, 500)}`);
+  try {
+    return await client.post<CompletionResponse>("/chat/completions", { body });
+  } catch (error) {
+    // 非 2xx 一律是 SDK 的 APIError（带 .status）；网络异常等其它错误原样抛出。
+    if (error instanceof OpenAI.APIError) {
+      const brief = error.message.replace(/\s+/g, " ").slice(0, 500);
+      throw new Error(`LLM 请求失败 (${error.status ?? "?"}): ${brief}`);
+    }
+    throw error;
   }
-  return (await response.json()) as CompletionResponse;
 }
 
 /**
@@ -189,8 +237,8 @@ async function complete(
  * 终止性：每轮若不返回，则至少有一个可执行的非终局调用，必然让某个可用组 used +1；
  * 终局调用或无调用直接返回，故总轮数受各组上限之和约束。
  *
- * 注意：挂了工具时，DeepSeek 要求每个前序 assistant 回合的 reasoning_content 原样回传，
- * 否则会 400，因此 assistant 消息会保留该字段。
+ * 注意：挂了工具时，前序 assistant 回合的 reasoning_content 必须原样回传，否则会 400，
+ * 因此 assistant 消息会保留该字段。
  *
  * @param initial 初始对话消息
  * @param groups 本次可用的工具组（各组独立计轮）；缺省/空表示不挂工具组
@@ -227,7 +275,7 @@ export async function chatWithTools(
         finalNoticeSent = true;
         messages.push({ role: "user", content: quotaNotice(terminal) });
         logger.info(
-          `[deepseek] 全部工具组额度用尽（${describeState(state)}），${
+          `[llm] 全部工具组额度用尽（${describeState(state)}），${
             terminal ? `要求模型调用 ${terminal.function.name} 收尾` : "要求模型纯文本作答"
           }`,
         );
@@ -238,7 +286,7 @@ export async function chatWithTools(
         if (s.used >= s.group.maxRounds && s.group.tools.length > 0 && s.group.maxRounds > 0 && !s.noticed) {
           s.noticed = true;
           messages.push({ role: "user", content: groupExhaustedNotice(s.group.label, terminal) });
-          logger.info(`[deepseek] ${s.group.name} 工具组额度用尽（${s.used}/${s.group.maxRounds}），不再提供该组工具`);
+          logger.info(`[llm] ${s.group.name} 工具组额度用尽（${s.used}/${s.group.maxRounds}），不再提供该组工具`);
         }
       }
     }
@@ -248,13 +296,13 @@ export async function chatWithTools(
       ...available.flatMap((s) => s.group.tools.map((tool) => tool.definition)),
       ...(terminal ? [terminal] : []),
     ];
-    const result = await complete(messages, offerTools, { temperature: config.deepseek.temperature });
+    const result = await completeChat(messages, { tools: offerTools, temperature: config.llm.temperature });
     const message = result.choices?.[0]?.message;
     // choices / message 缺失说明响应异常。
-    if (!message) throw new Error("DeepSeek 返回为空");
+    if (!message) throw new Error("LLM 返回为空");
     // 每轮记录可用组、finish_reason 与 token 用量，便于调参和排查。
     logger.debug(
-      `[deepseek] available=[${describeState(available)}] finish=${result.choices?.[0]?.finish_reason} usage=${JSON.stringify(result.usage)}`,
+      `[llm] available=[${describeState(available)}] finish=${result.choices?.[0]?.finish_reason} usage=${JSON.stringify(result.usage)}`,
     );
 
     const text = message.content?.trim() ?? "";
@@ -275,10 +323,10 @@ export async function chatWithTools(
     // 终局调用与普通工具同轮：忽略终局（不解析参数），稍后回填合成 tool 消息。
     if (terminalCalls.length > 0 && executable.length > 0) {
       logger.warn(
-        `[deepseek] 本轮同时出现 ${terminalCalls.length} 个终局调用与 ${executable.length} 个普通调用，忽略终局调用，先执行普通工具`,
+        `[llm] 本轮同时出现 ${terminalCalls.length} 个终局调用与 ${executable.length} 个普通调用，忽略终局调用，先执行普通工具`,
       );
       const assistant: ChatMessage = { role: "assistant", content: message.content ?? "" };
-      // reasoning_content 必须原样保留：挂了工具时 DeepSeek 会校验前序回合的该字段。
+      // reasoning_content 必须原样保留：挂了工具时接口会校验前序回合的该字段。
       if (message.reasoning_content) assistant.reasoning_content = message.reasoning_content;
       assistant.tool_calls = calls;
       messages.push(assistant);
@@ -286,7 +334,7 @@ export async function chatWithTools(
         calls.map((call) => {
           if (call.function.name === terminalName) return Promise.resolve(ignoredTerminalNotice(terminalName!));
           if (availableNames.has(call.function.name)) return runTool(byName, call);
-          logger.warn(`[deepseek] 忽略对不可用工具 ${call.function.name} 的调用（已用尽或未提供）`);
+          logger.warn(`[llm] 忽略对不可用工具 ${call.function.name} 的调用（已用尽或未提供）`);
           return Promise.resolve(`${call.function.name} 本轮不可用（该工具的额度已用尽或未提供）`);
         }),
       );
@@ -305,7 +353,7 @@ export async function chatWithTools(
     if (terminalCalls.length > 0 && executable.length === 0) {
       const [adopted, ...ignored] = terminalCalls;
       if (ignored.length > 0) {
-        logger.warn(`[deepseek] 同一轮返回 ${terminalCalls.length} 个终局调用，仅采用第一个，忽略其余 ${ignored.length} 个`);
+        logger.warn(`[llm] 同一轮返回 ${terminalCalls.length} 个终局调用，仅采用第一个，忽略其余 ${ignored.length} 个`);
       }
       // 终局工具没有 handler、不经过 runTool，故在此记一条参数摘要（正文很长，不打印全文）。
       const args = parseTerminalArgs(adopted!);
@@ -317,20 +365,20 @@ export async function chatWithTools(
 
     // 全部组已用尽：忽略模型返回的工具调用（额度已尽），直接取其文本内容收尾。
     if (allExhausted) {
-      logger.warn(`[deepseek] 全部工具组额度已用尽，忽略模型返回的 ${calls.length} 个工具调用`);
+      logger.warn(`[llm] 全部工具组额度已用尽，忽略模型返回的 ${calls.length} 个工具调用`);
       return { text };
     }
 
     // 本轮没有任何可执行调用：无法推进任何组的计数，直接收尾以保证循环终止。
     if (executable.length === 0) {
       logger.warn(
-        `[deepseek] 本轮工具调用均不属于可用工具组，直接收尾：${calls.map((call) => call.function.name).join(", ")}`,
+        `[llm] 本轮工具调用均不属于可用工具组，直接收尾：${calls.map((call) => call.function.name).join(", ")}`,
       );
       return { text };
     }
 
     const assistant: ChatMessage = { role: "assistant", content: message.content ?? "" };
-    // reasoning_content 必须原样保留：挂了工具时 DeepSeek 会校验前序回合的该字段。
+    // reasoning_content 必须原样保留：挂了工具时接口会校验前序回合的该字段。
     if (message.reasoning_content) assistant.reasoning_content = message.reasoning_content;
     assistant.tool_calls = calls;
     messages.push(assistant);
@@ -338,7 +386,7 @@ export async function chatWithTools(
     const results = await Promise.all(
       calls.map((call) => {
         if (availableNames.has(call.function.name)) return runTool(byName, call);
-        logger.warn(`[deepseek] 忽略对不可用工具 ${call.function.name} 的调用（已用尽或未提供）`);
+        logger.warn(`[llm] 忽略对不可用工具 ${call.function.name} 的调用（已用尽或未提供）`);
         return Promise.resolve(`${call.function.name} 本轮不可用（该工具的额度已用尽或未提供）`);
       }),
     );
@@ -360,7 +408,7 @@ function parseTerminalArgs(call: ToolCall): Record<string, unknown> | undefined 
   try {
     return JSON.parse(call.function.arguments || "{}") as Record<string, unknown>;
   } catch (error) {
-    logger.warn(`[deepseek] 终局调用 ${call.function.name} 的参数不是合法 JSON，忽略：${(error as Error).message}`);
+    logger.warn(`[llm] 终局调用 ${call.function.name} 的参数不是合法 JSON，忽略：${(error as Error).message}`);
     return undefined;
   }
 }
@@ -385,13 +433,13 @@ export async function completeJson(system: string, user: string, maxTokens = 200
     { role: "user", content: user },
   ];
   for (let attempt = 0; ; attempt++) {
-    const result = await complete(messages, [], { maxTokens, json: true });
+    const result = await completeChat(messages, { maxTokens, json: true });
     try {
       return JSON.parse(result.choices?.[0]?.message?.content ?? "");
     } catch (error) {
       // 重试一次仍解析失败，把解析错误抛给调用方。
       if (attempt >= 1) throw error;
-      logger.debug("[deepseek] JSON 解析失败，重试");
+      logger.debug("[llm] JSON 解析失败，重试");
     }
   }
 }

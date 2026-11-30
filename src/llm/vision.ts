@@ -7,7 +7,7 @@
  * 与 deepseek.ts 的关系：两者仅共享同一个调用契约 (dataUrl, instruction) => Promise<string>，
  * 互不引用；识图请求体的字段（image_url 的 detail、无 DeepSeek 的 thinking）也不同于回复模型。
  *
- * 注意：模型与端点写死在代码里，与 DEEPSEEK_MODEL 一样不提供切换或降级；是否启用识图由
+ * 注意：模型与端点写死在代码里，与回复模型（llm/providers.ts）一样不提供切换或降级；是否启用识图由
  * IMAGES_ENABLED / STICKERS_ENABLED 决定，缺 VISION_API_KEY 时由 index.ts 在启动时报错退出。
  */
 import { config } from "../config.js";

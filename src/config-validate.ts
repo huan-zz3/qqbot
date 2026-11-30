@@ -11,14 +11,30 @@
  * - EXEC 任务数为 0 这类依赖 execJobs 结果形状的判断（也在 index.ts）。
  */
 import { VOICE_EMOTIONS } from "./chat/voice.js";
+import { PROVIDERS, reasoningLevelsFor, resolveLlm } from "./llm/providers.js";
 import type { Config } from "./config.js";
 
 /** 校验纯配置项，返回全部错误（空数组即通过）。 */
 export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
   const errors: string[] = [];
 
-  // 没有 DeepSeek key 无法回话。
-  if (!cfg.deepseek.apiKey) errors.push("缺少 DEEPSEEK_API_KEY");
+  // 回复模型：provider 必须是已登记的，且当前 provider 的 key / 思考强度必须自洽。
+  // resolveLlm 对未知 provider 会抛错，故先确认名字合法再解析。
+  const known = Object.keys(PROVIDERS);
+  const reasoning = cfg.llm.reasoning || "off";
+  if (!known.includes(cfg.llm.provider)) {
+    errors.push(`LLM_PROVIDER 只能是 ${known.join("/")}（当前 ${cfg.llm.provider}）`);
+  } else {
+    const spec = PROVIDERS[cfg.llm.provider]!;
+    const resolved = resolveLlm(process.env);
+    if (!resolved.apiKey) errors.push(`LLM_PROVIDER=${cfg.llm.provider} 但缺少 ${spec.apiKeyEnv}`);
+    const allowed = reasoningLevelsFor(cfg.llm.provider);
+    if (!(allowed as readonly string[]).includes(reasoning)) {
+      errors.push(`LLM_REASONING 在 ${cfg.llm.provider} 下只能是 ${allowed.join("/")}（当前 ${reasoning}）`);
+    }
+  }
+  if (!(cfg.llm.timeoutMs > 0)) errors.push(`LLM_TIMEOUT_MS 必须为正数（当前 ${cfg.llm.timeoutMs}）`);
+  if (!(cfg.llm.maxTokens > 0)) errors.push(`LLM_MAX_TOKENS 必须为正数（当前 ${cfg.llm.maxTokens}）`);
 
   // 图像识别：只要开启任一识图功能（图片 / 表情包识别），就必须配好独立的识图后端，绝不静默失效。
   const visionNeeded = cfg.images.enabled || (cfg.stickers.enabled && cfg.stickers.recognize);
@@ -49,7 +65,6 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
   // GEN_API_KEY 允许为空（有的端点免鉴权）。
   if (cfg.gen.enabled) {
     if (!cfg.gen.apiBaseUrl) errors.push("GEN_ENABLED=true 但缺少 GEN_API_BASE_URL");
-    if (!cfg.gen.director.model) errors.push("GEN_ENABLED=true 但缺少 GEN_DIRECTOR_MODEL");
     // 尺寸与格式进入请求体，含空白必被服务端拒绝。
     if (!cfg.gen.size || /\s/.test(cfg.gen.size)) {
       errors.push(`GEN_ENABLED=true 时 GEN_SIZE 必须非空且不含空白（当前 ${cfg.gen.size || "空"}）`);

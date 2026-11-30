@@ -135,8 +135,8 @@ test("the persona file is re-read on reload", () => {
 
 // —— GEN_OUTPUT_COMPRESSION 数字校验（回退测试：非数字会在请求体里变成 NaN→null）——
 
-// 生图启用的最小合法配置：apiBaseUrl 与 director.model 必填，其余走默认值。
-const GEN_VALID = ["GEN_ENABLED=true", "GEN_API_BASE_URL=http://127.0.0.1:1", "GEN_DIRECTOR_MODEL=test-director"];
+// 生图启用的最小合法配置：apiBaseUrl 必填，其余走默认值（导演随 LLM_PROVIDER，不再单独配模型）。
+const GEN_VALID = ["GEN_ENABLED=true", "GEN_API_BASE_URL=http://127.0.0.1:1"];
 
 test("a non-numeric GEN_OUTPUT_COMPRESSION rejects the whole reload", () => {
   const errors = expectReloadError(() => reloadConfig(envFile([...GEN_VALID, "GEN_OUTPUT_COMPRESSION=abc"])));

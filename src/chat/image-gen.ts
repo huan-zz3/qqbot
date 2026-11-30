@@ -17,7 +17,7 @@
  */
 import { config } from "../config.js";
 import { logger } from "../logger.js";
-import type { Tool } from "../llm/deepseek.js";
+import type { Tool } from "../llm/chat.js";
 import { buildFallbackPrompt, runDirector, shouldSkipDirector } from "../gen/director.js";
 import type { StyleInfo } from "../gen/styles.js";
 import type { ChatRecord } from "./history.js";
@@ -194,7 +194,7 @@ export function imageGenTool(deps: ImageGenToolDeps): Tool {
       // 导演改写：带参考图且未配导演端点时跳过（回退端点不收图）；导演失败也回退中文直拼。
       let finalPrompt: string;
       if (shouldSkipDirector(reference !== undefined)) {
-        logger.warn("[gen] 带参考图且未配 GEN_DIRECTOR_BASE_URL，跳过导演，改用中文直拼提示词");
+        logger.warn("[gen] 带参考图且当前 LLM 后端不收图，跳过导演，改用中文直拼提示词");
         finalPrompt = buildFallbackPrompt(styleText, prompt);
       } else {
         try {

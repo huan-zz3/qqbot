@@ -30,7 +30,9 @@ import { CronExecutor } from "./exec/cron-exec.js";
 import { ImageGenClient } from "./gen/client.js";
 import { loadStyles } from "./gen/styles.js";
 import { loadTagLibrary } from "./gen/tags.js";
-import { DEEPSEEK_MODEL, completeJson } from "./llm/deepseek.js";
+import { completeJson } from "./llm/chat.js";
+import { warnIfNoImages } from "./llm/no-images.js";
+import { deprecatedEnvWarnings, describeLlm, resolveLlm } from "./llm/providers.js";
 import { VISION_MODEL, describeImage } from "./llm/vision.js";
 import { logger } from "./logger.js";
 import { ModerationHandoff } from "./moderation/handoff.js";
@@ -58,6 +60,9 @@ async function main(): Promise<void> {
   if (meta.issues.length > 0) {
     logger.warn(`[config] 以下环境变量值非法（启动按默认值处理，/重载 会直接拒绝）：${meta.issues.join("；")}`);
   }
+
+  // 已删除的旧环境变量：不生效，但必须如实告知，否则旧值被静默丢弃（例如 max_tokens 从 50000 掉回 800）。
+  for (const message of deprecatedEnvWarnings(process.env)) logger.warn(`[config] ${message}`);
 
   // 图像识别是否启用：只用于启动日志；具体校验在 config-validate.ts。
   // 只要开启任一识图功能（图片 / 表情包识别），就必须配好独立的识图后端，绝不静默失效。
@@ -273,7 +278,9 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       imageGen = { client: new ImageGenClient(), styles };
-      logger.info(`gen=on(size=${config.gen.size}, styles=${styles.names().length}, director=${config.gen.director.model})`);
+      logger.info(
+        `gen=on(size=${config.gen.size}, styles=${styles.names().length}, director=${resolveLlm(process.env).model})`,
+      );
     } catch (error) {
       logger.error(`GEN_ENABLED=true 但风格目录不可用：${(error as Error).message}`);
       process.exit(1);
@@ -281,6 +288,8 @@ async function main(): Promise<void> {
   } else {
     logger.info("gen=off（GEN_ENABLED=false）");
   }
+  // 生图已开但当前 provider 不收图：提醒一次（带参考图的请求会静默降级为中文直拼）。
+  warnIfNoImages(resolveLlm(process.env), config.gen.enabled);
   // 今日女友：独立旁路。复用生图后端与风格库；启用时逐项校验，任一不满足即退出，
   // 绝不静默不触发（配额语法、风格名、配方、标签库都需要文件/目录存在才能确认）。
   let todayGirl: TodayGirl | undefined;
@@ -487,7 +496,7 @@ async function main(): Promise<void> {
     ? `on(${config.welcome.image.style || "default"}, min=${config.welcome.image.minIntervalMs})`
     : "off";
   logger.info(
-    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} model=${DEEPSEEK_MODEL} send_interval=${config.napcat.sendIntervalMs}+${config.napcat.sendJitterMs} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} force_reply=${forceReply} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} welcome_image=${welcomeImage} today_girl=${todayGirlLog} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} power=${power.on ? "on" : "off"}`,
+    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} llm=${describeLlm(resolveLlm(process.env))} send_interval=${config.napcat.sendIntervalMs}+${config.napcat.sendJitterMs} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} force_reply=${forceReply} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} welcome_image=${welcomeImage} today_girl=${todayGirlLog} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} power=${power.on ? "on" : "off"}`,
   );
 
   client.connect();

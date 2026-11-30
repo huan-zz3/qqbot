@@ -1,5 +1,5 @@
 /**
- * deepseek.test.ts —— src/llm/deepseek.js 的工具循环与 JSON 模式测试。
+ * llm.test.ts —— src/llm/chat.js 的工具循环与 JSON 模式测试。
  *
  * 覆盖：
  * - chatWithTools：执行工具并把结果回填给模型，返回最终文本；请求体 model 固定
@@ -17,11 +17,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-// 必须在 import deepseek.js 之前设置（config.ts 在 import 时读取）。
+// 必须在 import chat.js 之前设置（config.ts 在 import 时读取）。默认 provider 是 deepseek。
 process.env.DEEPSEEK_API_KEY = "test-key";
 
 // 动态引入被测模块（env 已生效）。
-const { chatWithTools, completeJson, DEEPSEEK_MODEL } = await import("../src/llm/deepseek.js");
+const { chatWithTools, completeJson } = await import("../src/llm/chat.js");
 
 // 请求体形状：仅声明本测试断言用到的字段（tests 不做类型检查）。
 type Body = { model: string; messages: any[]; tools?: unknown[]; thinking: { type: string }; temperature?: number };
@@ -108,9 +108,7 @@ test("runs tools and passes reasoning_content back", async () => {
   assert.equal(text, "答案是42");
   // handler 收到了解析后的 query 参数。
   assert.deepEqual(log, ["答案"]);
-  // 请求体使用导出的模型常量。
-  assert.equal(bodies[0]!.model, DEEPSEEK_MODEL);
-  // 常量值就是字面量 deepseek-flash（全项目唯一模型）。
+  // 默认 provider（deepseek）的默认模型名。
   assert.equal(bodies[0]!.model, "deepseek-flash");
   // 工具循环使用默认采样温度 1.1。
   assert.equal(bodies[0]!.temperature, 1.1);
@@ -532,4 +530,63 @@ test("JSON extraction retries once on malformed output and uses default temperat
   // 两次都畸形 → 最终 reject。
   mockFetch([{ choices: [{ message: { content: "{bad" } }] }, { choices: [{ message: { content: "{bad" } }] }]);
   await assert.rejects(completeJson("sys json", "user"));
+});
+
+/**
+ * 请求体的 provider 专有字段：
+ * - 默认 deepseek：含 thinking.type=disabled（默认思考 off），不含 reasoning_effort；
+ * - 切到 commandcode：含 reasoning_effort=off，不含 thinking。
+ * resolveLlm 每次请求现读 process.env，故可直接改 env 而不必重新 import。
+ */
+test("provider-specific reasoning fields are sent as-is", async () => {
+  // 默认 deepseek：thinking=disabled。
+  const deepseekBodies = mockFetch([{ choices: [{ message: { content: "好" } }] }]);
+  await chatWithTools([{ role: "user", content: "q" }]);
+  assert.deepEqual((deepseekBodies[0] as unknown as Record<string, unknown>).thinking, { type: "disabled" });
+  assert.equal("reasoning_effort" in (deepseekBodies[0] as unknown as Record<string, unknown>), false);
+
+  // 切到 commandcode：reasoning_effort=off，且没有 thinking。
+  const prevProvider = process.env.LLM_PROVIDER;
+  const prevKey = process.env.COMMANDCODE_API_KEY;
+  process.env.LLM_PROVIDER = "commandcode";
+  process.env.COMMANDCODE_API_KEY = "test-key";
+  try {
+    const ccBodies = mockFetch([{ choices: [{ message: { content: "好" } }] }]);
+    await chatWithTools([{ role: "user", content: "q" }]);
+    const body = ccBodies[0] as unknown as Record<string, unknown>;
+    assert.equal(body.reasoning_effort, "off");
+    assert.equal("thinking" in body, false);
+  } finally {
+    if (prevProvider === undefined) delete process.env.LLM_PROVIDER;
+    else process.env.LLM_PROVIDER = prevProvider;
+    if (prevKey === undefined) delete process.env.COMMANDCODE_API_KEY;
+    else process.env.COMMANDCODE_API_KEY = prevKey;
+  }
+});
+
+/**
+ * 非默认思考档位：commandcode 下 LLM_REASONING=medium 应原样进入 reasoning_effort，
+ * 且不夹带 deepseek 的 thinking 字段（覆盖「env 现读 → spread 进 body」的接线）。
+ */
+test("commandcode + LLM_REASONING=medium：请求体带 reasoning_effort=medium 且无 thinking", async () => {
+  const prevProvider = process.env.LLM_PROVIDER;
+  const prevKey = process.env.COMMANDCODE_API_KEY;
+  const prevReasoning = process.env.LLM_REASONING;
+  process.env.LLM_PROVIDER = "commandcode";
+  process.env.COMMANDCODE_API_KEY = "test-key";
+  process.env.LLM_REASONING = "medium";
+  try {
+    const bodies = mockFetch([{ choices: [{ message: { content: "好" } }] }]);
+    await chatWithTools([{ role: "user", content: "q" }]);
+    const body = bodies[0] as unknown as Record<string, unknown>;
+    assert.equal(body.reasoning_effort, "medium");
+    assert.equal("thinking" in body, false);
+  } finally {
+    if (prevProvider === undefined) delete process.env.LLM_PROVIDER;
+    else process.env.LLM_PROVIDER = prevProvider;
+    if (prevKey === undefined) delete process.env.COMMANDCODE_API_KEY;
+    else process.env.COMMANDCODE_API_KEY = prevKey;
+    if (prevReasoning === undefined) delete process.env.LLM_REASONING;
+    else process.env.LLM_REASONING = prevReasoning;
+  }
 });

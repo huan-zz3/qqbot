@@ -21,6 +21,7 @@
 import { readFileSync } from "node:fs";
 
 import { initEnvFile } from "./env-file.js";
+import { PROVIDERS } from "./llm/providers.js";
 
 // 必须最先执行：把 .env 注入 process.env，之后 buildConfig 才读得到文件里的值。
 initEnvFile();
@@ -199,6 +200,15 @@ export function buildConfig() {
   // 行为准则：BOT_PERSONA_FILE 的内容（可空）。
   const personaRules = textFile(personaFile, "BOT_PERSONA_FILE");
 
+  // 回复模型各 provider 的密钥/端点/模型覆盖项由 resolveLlm 现读 process.env；此处登记键名，
+  // 避免 `/重载` 把它们当成「未使用」的未知键（值本身仍随重载真正生效）。
+  // 从 PROVIDERS 派生：新增 provider 无需再改这里，键名不会与注册表漂移。
+  for (const spec of Object.values(PROVIDERS)) {
+    str(spec.apiKeyEnv);
+    str(spec.baseUrlEnv);
+    str(spec.modelEnv);
+  }
+
   // OPENCODE_PROMPT 未配置时给模型的 opencode 工具说明；只交代事实，不诱导使用。
   const DEFAULT_OPENCODE_PROMPT =
     "你可以用 opencode 工具在某个代码仓库里检索、阅读代码并回答相关问题；它只能读，不能修改任何文件。";
@@ -338,16 +348,15 @@ export function buildConfig() {
       model: str("DECIDER_MODEL"),
       timeoutMs: num("DECIDER_TIMEOUT_MS", 5000),
     },
-    // 回复模型（固定 deepseek-flash）。
-    deepseek: {
-      apiKey: str("DEEPSEEK_API_KEY"),
-      baseUrl: str("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
-      // deepseek-flash 的思考模式。
-      thinking: bool("DEEPSEEK_THINKING", false),
-      timeoutMs: num("DEEPSEEK_TIMEOUT_MS", 60000),
-      maxTokens: num("DEEPSEEK_MAX_TOKENS", 800),
+    // 回复模型：provider 由 LLM_PROVIDER 选择（见 llm/providers.ts），这里只管通用参数。
+    llm: {
+      provider: str("LLM_PROVIDER", "deepseek"),
+      // 思考强度（off/low/medium/high）；deepseek 只允许 off|high，非法值由校验层报错。
+      reasoning: str("LLM_REASONING", "off"),
+      timeoutMs: num("LLM_TIMEOUT_MS", 60000),
+      maxTokens: num("LLM_MAX_TOKENS", 800),
       // 只用于生成回复；试过 1.3，会冒出奇怪的外文标点和单词。
-      temperature: num("DEEPSEEK_TEMPERATURE", 1.1),
+      temperature: num("LLM_TEMPERATURE", 1.1),
     },
     // 图像识别（视觉理解）：与回复模型分开的独立后端，模型与端点写死在 src/llm/vision.ts。
     // 仅当 IMAGES_ENABLED 或 STICKERS_ENABLED 开启时才要求 VISION_API_KEY（校验见 config-validate.ts）。
@@ -553,14 +562,9 @@ export function buildConfig() {
       sendFailText: str("GEN_SEND_FAIL_TEXT", "图片发送失败"),
       // 给模型的生图工具说明；留空用内置默认。
       prompt: str("GEN_PROMPT", DEFAULT_GEN_PROMPT),
-      // 导演 LLM：把中文画面描述与风格合并改写成英文提示词。
+      // 导演 LLM：把中文画面描述与风格合并改写成英文提示词。端点/模型/密钥全部随
+      // LLM_PROVIDER 走（与回复模型同一个后端），此处只留导演特有的输出参数与提示词。
       director: {
-        // 空则回退 DEEPSEEK_BASE_URL。
-        baseUrl: str("GEN_DIRECTOR_BASE_URL"),
-        // 空则回退 DEEPSEEK_API_KEY。
-        apiKey: str("GEN_DIRECTOR_API_KEY"),
-        // 导演模型名；启用生图时必填。
-        model: str("GEN_DIRECTOR_MODEL"),
         timeoutMs: num("GEN_DIRECTOR_TIMEOUT_MS", 60000),
         maxTokens: num("GEN_DIRECTOR_MAX_TOKENS", 1024),
         prompt: str("GEN_DIRECTOR_PROMPT", DEFAULT_DIRECTOR_PROMPT),

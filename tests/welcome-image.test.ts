@@ -20,8 +20,10 @@ process.env.WELCOME_GROUPS = "500";
 process.env.WELCOME_TEXT = "欢迎入群";
 process.env.WELCOME_IMAGE_ENABLED = "true";
 process.env.GEN_ENABLED = "true";
-// 配了导演端点，shouldSkipDirector(true) 返回 false，才能走到注入的导演桩。
-process.env.GEN_DIRECTOR_BASE_URL = "http://127.0.0.1:1";
+// 欢迎图带参考图（头像）：用收图的 provider（commandcode）才不会被 shouldSkipDirector 跳过，
+// 从而走到注入的导演桩。
+process.env.LLM_PROVIDER = "commandcode";
+process.env.COMMANDCODE_API_KEY = "test-key";
 process.env.WELCOME_IMAGE_PROMPT = "欢迎 {name}（QQ {qq}）加入 {group}";
 process.env.WELCOME_IMAGE_TEXT = "欢迎宝入群，这是为您定制的生图喔";
 process.env.WELCOME_IMAGE_AVATAR_URL = "https://example.test/avatar?qq={qq}";

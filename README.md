@@ -101,6 +101,7 @@ cp .env.example .env
 
 ```ini
 NAPCAT_TOKEN=和 NapCat 里一致
+LLM_PROVIDER=deepseek
 DEEPSEEK_API_KEY=sk-...
 DECIDER_API_URL=https://api.perplexity.ai/v1/decisions
 DECIDER_MODEL=pplx-decider-v1.1-27b
@@ -211,6 +212,8 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 
 完整列表见 [`.env.example`](.env.example)，常用的：
 
+> **从旧版升级（回复模型改成 provider 层）**：`DEEPSEEK_THINKING` / `DEEPSEEK_MAX_TOKENS` / `DEEPSEEK_TEMPERATURE` / `DEEPSEEK_TIMEOUT_MS` 已删除，改名为 `LLM_REASONING` / `LLM_MAX_TOKENS` / `LLM_TEMPERATURE` / `LLM_TIMEOUT_MS`；`GEN_DIRECTOR_BASE_URL` / `GEN_DIRECTOR_API_KEY` / `GEN_DIRECTOR_MODEL` 也已删除（导演改为与回复模型共用 `LLM_PROVIDER`）。**旧变量不生效、不做兼容**，但启动时会对仍留在 `.env` 里的旧键逐条打 warn——**务必去看一眼**：例如旧的 `DEEPSEEK_MAX_TOKENS=50000` 若不改成 `LLM_MAX_TOKENS`，输出上限会掉回默认 800，长回复会被截断。对照表见 [`.env.example`](.env.example) 的注释。
+
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `NAPCAT_SEND_INTERVAL_MS` | 800 | 相邻两次发送的最小间隔（毫秒）。所有出站消息（聊天回复、入群欢迎、定时群发、今日女友、群管理通知）共用**一条**进程内串行链，跨群也不会瞬时爆发 |
@@ -246,8 +249,12 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 | `OPENCODE_NOTICE_TEXT` | | opencode 开始执行时先发出的提示文本；留空则不发（会写入会话历史） |
 | `OPENCODE_INPUT_PREFIX` / `OPENCODE_INPUT_SUFFIX` | | 自定义文本，拼进**送进 `opencode acp` 的 prompt**：前置拼在任务前、后置拼在任务后（各自留空则不拼、不产生多余空行）；与上面的 `OPENCODE_PROMPT`（给回复模型看的工具说明）不是一回事 |
 | `GATE_GROUP_DEBOUNCE_MS` | 3000 | 群里等消息停下多久再判断 |
-| `DEEPSEEK_THINKING` | false | deepseek-flash 的思考模式 |
-| `DEEPSEEK_TEMPERATURE` | 1.1 | 回复的采样温度；1.3 会冒出奇怪的外文标点和单词 |
+| `LLM_PROVIDER` | deepseek | 回复模型后端：`deepseek` / `commandcode`（OpenAI 兼容 provider 层）。切换后必须配好对应 `*_API_KEY`；思考开启时 `LLM_MAX_TOKENS` 要足以容纳 reasoning tokens |
+| `LLM_REASONING` | off | 思考强度：deepseek 只允许 `off`/`high`（翻译成 `thinking.type`），commandcode 允许 `off`/`low`/`medium`/`high`（翻译成 `reasoning_effort`） |
+| `LLM_TIMEOUT_MS` / `LLM_MAX_TOKENS` | 60000 / 800 | 单次请求超时（毫秒）与输出上限（含 reasoning tokens）；须为正数 |
+| `LLM_TEMPERATURE` | 1.1 | 回复的采样温度；1.3 会冒出奇怪的外文标点和单词 |
+| `DEEPSEEK_API_KEY` / `COMMANDCODE_API_KEY` | | 各自 provider 的密钥（按当前 `LLM_PROVIDER` 必填其一），否则启动报错退出 |
+| `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `COMMANDCODE_BASE_URL` / `COMMANDCODE_MODEL` | | 各 provider 的端点/模型覆盖项；留空用内置默认，切换 provider 时不互相沿用 |
 | `SEARCH_MAX_TOOL_ROUNDS` / `OPENCODE_MAX_TOOL_ROUNDS` | 3 / 3 | 联网搜索组、opencode 组各自独立的工具轮数上限；某组用满只撤该组并提示该工具不可用，两组都用满后只保留常驻的 `send_reply` 终局工具并提示「调用 send_reply 收尾」 |
 | `REPLY_FORWARD_PARTS` / `REPLY_FORWARD_CHARS` | 5 / 300 | 回复超过这么多行或字就改发合并转发（第一条文本单独发，其余合并） |
 | `VISION_API_KEY` | | 图像识别（SiliconFlow DeepSeek-OCR）的密钥，与回复模型分开；开图片识图、或表情包识别（`STICKERS_ENABLED` 且 `STICKERS_RECOGNIZE_ENABLED`）时必填，否则启动报错退出 |
@@ -299,7 +306,7 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 想看 decider 与回复模型**真正收到的请求体**，把 `PROMPT_DUMP_DIR` 设成一个目录（例如 `data/prompts`）再启动：
 
 - 每次向 decider、或向回复模型发起请求前，都会把完整请求体写成一个 JSON 文件，文件名形如 `<东八区时间戳>-<序号>-<decider|llm>.json`。按「时间戳 + 序号」可还原工具循环各轮（多次调用 `llm`）的先后顺序。
-- 覆盖范围：decider 侧含发言判定与群管理三问；`llm` 侧含回复生成（system + 聊天记录 + 各轮工具调用与工具定义）、记忆整理与 `pnpm learn-history`。
+- 覆盖范围：decider 侧含发言判定与群管理三问；`llm` 侧含回复生成（system + 聊天记录 + 各轮工具调用与工具定义）、记忆整理、`pnpm learn-history`，以及**生图导演改写**（导演与回复模型共用 provider，请求同样以 `llm` 标签落盘）。
 - 目录不存在会自动创建；创建或写入失败只记一条 warn，**不影响请求正常发出**。目录建议放 `data/` 下（已被 `.gitignore` 忽略，含群友信息，不要公开）。
 - 关闭：把 `PROMPT_DUMP_DIR` 留空（默认）即可，关闭时零开销、不产生文件。文件不会自动清理，请自行管理目录大小。
 
@@ -323,7 +330,7 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 - **与 `send_reply` 的配合**：同一轮里既调 `send_reply` 又调 `generate_image` 时，`send_reply` 被忽略（终局工具与普通工具同轮的既有语义）；模型下一轮看到「图片已生成」后再调 `send_reply`，图随文字一起发出。
 - **历史记录**：成功后会话历史里单独记一条 bot 消息 `[图片：<导演最终提示词>]`（导演失败回退中文直拼时是中文提示词），超过 `GEN_NOTE_MAX_CHARS` 截断——记忆与 decider 看到的是这段提示词，不是图片本身。图片发送失败不重试，改为补发 `GEN_SEND_FAIL_TEXT`；图片消息不带引用段。
 - **参考图**：取**模型可见上下文（历史窗口）里**的图片/表情包段，按出现顺序编号、**不带图片描述**、不设张数上限（受上下文窗口自然限制）；一次生成最多用一张；商城表情（mface）与动图（gif）不支持。`reference` 参数接受数字或数字字符串（如 `1` / `"1"`）。**只有工具真正被调用时才下载**选中的那张——QQ 图床 URL 可能已过期，下载失败就如实转告；下载上限走 `IMAGES_MAX_BYTES`（不是 `GEN_MAX_BYTES`，后者只约束出图结果）。
-- **导演**：走 OpenAI 兼容 `/chat/completions`，要求只输出一段英文提示词；`finish_reason=length`（输出被截断）判失败，导演失败回退「风格正文 + 用户原话」的中文直拼提示词出图并记 warn。**带参考图但未配 `GEN_DIRECTOR_BASE_URL` 时直接跳过导演走直拼**（回退的 DeepSeek 不支持图像输入）。配的导演端点必须支持图像输入；若配了 `GEN_DIRECTOR_BASE_URL` 但端点不收图，带参考图的请求会先 400 再回退中文直拼（多一次请求与延迟）。
+- **导演**：与回复模型共用同一个 provider（端点/模型/密钥随 `LLM_PROVIDER` 走，不再有独立的导演端点/密钥/模型），要求只输出一段英文提示词；`finish_reason=length`（输出被截断）判失败，导演失败回退「风格正文 + 用户原话」的中文直拼提示词出图并记 warn。**带参考图且当前 provider 不收图时直接跳过导演走直拼**（默认 deepseek 不收图）；要带图改图就切到收图的 provider（如 commandcode）。
 - **队列**：全局一张一张串行画（跨会话也串行），`GEN_QUEUE_MAX` 个名额满时直接拒绝，模型收到「生图队列已满（前面还有 N 张在画）」；排队等待不计入 `GEN_TIMEOUT_MS`（超时只包真正发出的那次请求）。失败不自动重试，错误文本交回模型自行调整。
 - **提示**：`GEN_NOTICE_TEXT` 非空时入队成功后先发一条提示（如「在画了，稍等…」），与 opencode 开场通知同理**不写入会话历史**（避免被模型照抄进回复），只归零发言计数。若入队时前面还有任务，会自动在提示后拼「（当前排在队列第 N 位）」；排在第一位（没在排队）时不拼。
 - **风格库**：`GEN_STYLE_DIR` 下每个风格一个 `.md` / `.txt` 文件，文件名（去扩展名）即风格名，只允许小写字母/数字开头、其后小写字母/数字/`_`/`-`；同名不同扩展算冲突、单文件 ≤64KB、目录至少一个风格。每个文件用一行 `---` 分成两段：以上是简介（一句话，进入回复模型的工具参数说明供它选风格），以下是正文（完整中文风格说明，原样进入导演请求）；两段都必须非空。启用时目录缺失/为空/文件名非法/重名/超限/格式不合法，或 `GEN_DEFAULT_STYLE` 配了却不在目录里，都会**启动报错退出**。增删改风格文件无需重启：每次生图先比目录 mtime、变了才重扫，文件内容每次现读，改文件内容即时生效，格式改坏在下次调用时报错；但 `GEN_STYLE_DIR` 的路径本身在启动时装载，改路径需重启。
@@ -362,13 +369,10 @@ anime.md：
 | `GEN_NOTICE_TEXT` | | 入队后先发的提示文本；留空不发（不写会话历史）；有排队时自动拼「（当前排在队列第 N 位）」 |
 | `GEN_SEND_FAIL_TEXT` | 图片发送失败 | 图片发送失败时补发的兜底文本 |
 | `GEN_PROMPT` | （内置说明） | 给模型的生图工具说明；留空用内置默认 |
-| `GEN_DIRECTOR_BASE_URL` | | 导演端点（OpenAI 兼容）；留空回退 `DEEPSEEK_BASE_URL`。带参考图时必须配置，否则跳过导演走直拼 |
-| `GEN_DIRECTOR_API_KEY` | | 导演密钥；留空回退 `DEEPSEEK_API_KEY` |
-| `GEN_DIRECTOR_MODEL` | | 导演模型名；启用生图时必填，缺失启动报错退出 |
 | `GEN_DIRECTOR_TIMEOUT_MS` / `GEN_DIRECTOR_MAX_TOKENS` | 60000 / 1024 | 导演请求超时（毫秒）与输出上限 |
 | `GEN_DIRECTOR_PROMPT` | （内置说明） | 导演系统提示词；留空用内置默认 |
 
-启用时的启动校验：`GEN_API_BASE_URL` / `GEN_DIRECTOR_MODEL` 必填，`GEN_SIZE` / `GEN_OUTPUT_FORMAT` 非空且不含空白，`GEN_OUTPUT_COMPRESSION` 留空=不发送、配了必须是有限数字（不能含空白或非数字），`GEN_TIMEOUT_MS` / `GEN_MAX_BYTES` / `GEN_NOTE_MAX_CHARS` / `GEN_DIRECTOR_TIMEOUT_MS` / `GEN_DIRECTOR_MAX_TOKENS` 为正，`GEN_QUEUE_MAX` 为正整数；任一不满足启动即报错退出。除 `GEN_ENABLED`（需重启）与 `GEN_STYLE_DIR` 的路径本身（启动时装载）外，其余 `GEN_*` 调用时现读，`/重载` 即生效。
+启用时的启动校验：`GEN_API_BASE_URL` 必填，`GEN_SIZE` / `GEN_OUTPUT_FORMAT` 非空且不含空白，`GEN_OUTPUT_COMPRESSION` 留空=不发送、配了必须是有限数字（不能含空白或非数字），`GEN_TIMEOUT_MS` / `GEN_MAX_BYTES` / `GEN_NOTE_MAX_CHARS` / `GEN_DIRECTOR_TIMEOUT_MS` / `GEN_DIRECTOR_MAX_TOKENS` 为正，`GEN_QUEUE_MAX` 为正整数；任一不满足启动即报错退出。除 `GEN_ENABLED`（需重启）与 `GEN_STYLE_DIR` 的路径本身（启动时装载）外，其余 `GEN_*` 调用时现读，`/重载` 即生效。
 
 ## 语音回复（可选）
 
@@ -451,7 +455,7 @@ TODAY_GIRL_QUOTA=08:00-12:00:2,12:00-18:00:3,18:00-23:00:2
 
 「日」的边界：时区固定 `Asia/Shanghai`，`TODAY_GIRL_DAY_START_HOUR`（默认 `4`）是切日点，**北京时间 04:00 之前算前一天**。04:00 后第一条消息到达时才清零配额与档案（惰性轮转，不是定时任务）；允许时段跨越 04:00（如 `02:00-06:00`），那会在时段中途清零配额，属既定语义。写档案前会把 `data/today-girl/` 下非当日的 `.json` 删掉，隔日即删，不依赖定时器。**过期触发会被丢弃**：若一条消息在 03:59 进入处理、04:00 后才执行，它的切日键已过期，不会倒退轮转档案，也不会发放。
 
-与入群欢迎图的差异：不下载头像、不用参考图（画面完全由标签库 + 风格决定），因此不受 `GEN_DIRECTOR_BASE_URL` 的带图限制；有配额、有档案、会注入回复模型上下文；出图/发送失败同样只记日志、不发兜底文本。
+与入群欢迎图的差异：不下载头像、不用参考图（画面完全由标签库 + 风格决定），因此不受「provider 是否收图」的带图限制；有配额、有档案、会注入回复模型上下文；出图/发送失败同样只记日志、不发兜底文本。
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
@@ -552,7 +556,8 @@ src/
 │   ├── questions.ts      判定输入/问题的类型与 noul 构造
 │   └── client.ts         通用判定请求（POST state + questions）
 ├── llm/
-│   ├── deepseek.ts       回复模型 deepseek-flash：工具循环、JSON（失败重试一次）
+│   ├── providers.ts      回复模型 provider 注册表：LLM_PROVIDER 解析、思考强度翻译
+│   ├── chat.ts           provider 之上的聊天补全：工具循环、JSON（失败重试一次）、导演复用
 │   ├── vision.ts         图像识别后端（写死 SiliconFlow deepseek-ai/DeepSeek-OCR）
 │   └── tts.ts            MiniMax 语音合成（独立后端，与回复模型/识图互不引用）
 ├── search/               MCP 联网搜索客户端

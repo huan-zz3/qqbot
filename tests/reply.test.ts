@@ -21,6 +21,8 @@ process.env.REPLY_MAX_PARTS = "3";
 process.env.REPLY_MAX_CHARS = "20";
 process.env.REPLY_FORWARD_PARTS = "2";
 process.env.REPLY_FORWARD_CHARS = "30";
+// 回复模型走 provider 层构造客户端，需要一个密钥（测试不触网，仅满足构造校验）。
+process.env.DEEPSEEK_API_KEY = "test-key";
 // send_client 说明段来自 AGENT_CLIENT_PROMPT（config 在 import 时固化），先固定一个可断言的文本。
 process.env.AGENT_CLIENT_PROMPT = "远程排查客户端说明（测试用）。";
 
@@ -413,7 +415,12 @@ const replyCtx = {
 /** 把 globalThis.fetch 换成固定返回，跑完用例后还原（不影响其它用例）。 */
 async function withFetchReply(payload: unknown, run: () => Promise<void>): Promise<void> {
   const original = globalThis.fetch;
-  globalThis.fetch = (async () => ({ ok: true, json: async () => payload }) as unknown as Response) as typeof fetch;
+  // SDK 会读 content-type 判断是否 JSON，故返回真正的 Response（每次新建，避免 body 被消费一次后失效）。
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })) as typeof fetch;
   try {
     await run();
   } finally {

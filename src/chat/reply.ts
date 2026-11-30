@@ -19,7 +19,7 @@ import type { AgentClient } from "../agent-client/types.js";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
 import { FACE_IDS } from "../napcat/faces.js";
-import { chatWithTools, type ChatMessage, type Tool, type ToolDefinition, type ToolGroup } from "../llm/deepseek.js";
+import { chatWithTools, type ChatMessage, type Tool, type ToolDefinition, type ToolGroup } from "../llm/chat.js";
 import { supportsTags } from "../llm/tts.js";
 import type { OpenCodeAgent } from "../opencode/agent.js";
 import type { McpSearch } from "../search/mcp-search.js";

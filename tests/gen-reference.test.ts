@@ -13,8 +13,8 @@
  *   style.description 在配了 GEN_DEFAULT_STYLE 时点名默认风格并列出各风格简介（热生效）、
  *   notice 收到 ahead（本张前面的排队张数）。
  *
- * 导演路径经 globalThis.fetch 桩驱动（GEN_DIRECTOR_MODEL 已配、GEN_DIRECTOR_BASE_URL 留空：
- * 带参考图的用例直接跳过导演，无参考图的用例把 fetch 桩掉），用例结束前还原；
+ * 导演路径经 globalThis.fetch 桩驱动（默认 provider 是 deepseek、不收图：带参考图的用例
+ * 直接跳过导演，无参考图的用例把 fetch 桩掉），用例结束前还原；
  * 测试模式下 config.ts 不读本地 .env，只有这里显式设置的 env 生效。
  */
 import assert from "node:assert/strict";
@@ -23,8 +23,8 @@ import { test } from "node:test";
 import type { GeneratedPicture, ImageGenToolDeps, Reference } from "../src/chat/image-gen.js";
 import type { ChatRecord } from "../src/chat/history.js";
 
-// 导演模型名非空即可通过 runDirector 的配置检查；端点留空让带参考图的调用直接跳过导演。
-process.env.GEN_DIRECTOR_MODEL = "director-test";
+// 导演走 provider 层构造客户端，需要一个密钥（测试不触网）。
+process.env.DEEPSEEK_API_KEY = "test-key";
 // 默认风格：让 config 构建出 defaultStyle=cinematic，供工具定义的 style.description 用例断言。
 process.env.GEN_DEFAULT_STYLE = "cinematic";
 
@@ -121,14 +121,15 @@ async function withDirectorFetch(response: () => unknown, run: () => Promise<voi
   }
 }
 
-/** 导演 2xx 响应（content 即导演输出）。 */
-const okDirector = (content: string) => () => ({
-  ok: true,
-  text: async () => JSON.stringify({ choices: [{ message: { content } }] }),
-});
+/** 导演 2xx 响应（content 即导演输出）；每次新建 Response，SDK 要读 content-type。 */
+const okDirector = (content: string) => () =>
+  new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
 
 /** 导演 5xx 响应：runDirector 转 DirectorError，触发回退。 */
-const failDirector = () => ({ ok: false, status: 500, text: async () => "服务端炸了" });
+const failDirector = () => new Response("服务端炸了", { status: 500 });
 
 // 按时间升序编号；同 time 保持数组原顺序；无 media 的记录跳过；表情包标签生效。
 test("collectReferences orders by time, skips media-less records and labels stickers", () => {
@@ -192,7 +193,7 @@ test("buildReferenceSection renders numbered sources and is undefined when empty
 });
 
 // 参考图编号非法（未命中/非整数）返回失败文本且不占位：紧接着的合法调用照常走完。
-// 合法调用带参考图 → GEN_DIRECTOR_BASE_URL 留空直接跳过导演，无需 fetch。
+// 合法调用带参考图 → 当前 provider（默认 deepseek）不收图，直接跳过导演，无需 fetch。
 test("invalid reference number fails without claiming the slot", async () => {
   const { deps, log } = makeDeps({
     refs: [ref(1, "图片", "http://r/1")],

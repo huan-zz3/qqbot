@@ -98,7 +98,7 @@ function setup(
           },
         ],
       }),
-      { status: 200 },
+      { status: 200, headers: { "content-type": "application/json" } },
     );
   }) as typeof fetch;
   // 假 NapCat 客户端：
@@ -600,10 +600,10 @@ test("an archive from the current speaker is materialized and its manifest and d
             },
           ],
         }),
-        { status: 200 },
+        { status: 200, headers: { "content-type": "application/json" } },
       );
     }
-    return new Response(JSON.stringify({ choices: [{ message: { content: "看完了" } }] }), { status: 200 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: "看完了" } }] }), { status: 200, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
 
   runtime.handle(
@@ -645,10 +645,10 @@ async function opencodeNote(complete: boolean) {
             },
           ],
         }),
-        { status: 200 },
+        { status: 200, headers: { "content-type": "application/json" } },
       );
     }
-    return new Response(JSON.stringify({ choices: [{ message: { content: "看完了" } }] }), { status: 200 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: "看完了" } }] }), { status: 200, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
 
   // 本批两条消息：第一条没 @，第二条 @ 了 bot——结论只能挂在后者（target 选择）。

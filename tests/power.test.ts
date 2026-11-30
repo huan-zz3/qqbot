@@ -58,7 +58,7 @@ const message = (type: "group" | "private", userId: number, text: string) => ({
 test("admin /停止 and /启动 in private chat pause and resume the bot, across restarts", async () => {
   // fetch 桩：拦截 deepseek 请求并固定返回「在」，测试不触网。
   globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ choices: [{ message: { content: "在" } }] }), { status: 200 })) as typeof fetch;
+    new Response(JSON.stringify({ choices: [{ message: { content: "在" } }] }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
   const sent: { target: unknown; text: unknown }[] = [];
   let judged = 0;
   const client = {
