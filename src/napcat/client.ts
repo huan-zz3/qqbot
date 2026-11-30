@@ -6,7 +6,7 @@
  *   超时或连接断开时 reject；
  * - 事件派发：onRaw 解析入站 JSON——带 echo 的是 action 响应，带 post_type 的是事件，
  *   事件交给构造时传入的 onEvent 回调；
- * - 发送节流：发送类方法（sendMessage/sendForward/sendFile）全部经 enqueue 串行化并保持最小间隔，
+ * - 发送节流：发送类方法（sendMessage/sendForward/sendFile）全部经 enqueue 串行化并保持基础间隔 + 随机抖动，
  *   避免回复分条连发触发 QQ 风控；callAction 本身不经过节流。
  * 依赖 config.napcat（url/token/超时/间隔）与 logger。
  */
@@ -17,6 +17,7 @@ import WebSocket from "ws";
 
 import { config } from "../config.js";
 import { logger } from "../logger.js";
+import { sendGapMs } from "./throttle.js";
 import type { ActionResponse, OneBotEvent, Segment } from "./types.js";
 
 /** 一次在途 action 调用的状态：响应到达（或超时/断线）时用它结算 Promise。 */
@@ -212,15 +213,15 @@ export class NapcatClient {
   }
 
   /**
-   * 把一次发送挂到串行链尾：保证与上一发至少间隔 config.napcat.sendIntervalMs，
-   * 回复分条连发时不会短时间打出多条消息触发 QQ 风控。
+   * 把一次发送挂到串行链尾：保证与上一发的间隔为「基础间隔 + 随机抖动」
+   * （config.napcat.sendIntervalMs + 0~sendJitterMs），回复分条连发时不会短时间打出多条消息触发 QQ 风控。
    * @param send 实际发送动作（callAction 的调用）
    * @returns 该次发送的响应 data（泛型由调用方按 action 决定）
    */
   private enqueue<T>(send: () => Promise<ActionResponse<T>>): Promise<T> {
     const task = this.sendChain.then(async () => {
-      // 距「上一发 + 最小间隔」还差多少毫秒；为正才需要等待。
-      const wait = this.lastSendAt + config.napcat.sendIntervalMs - Date.now();
+      // 距「上一发 + 目标间隔」还差多少毫秒；为正才需要等待。
+      const wait = this.lastSendAt + sendGapMs(config.napcat.sendIntervalMs, config.napcat.sendJitterMs) - Date.now();
       if (wait > 0) await sleep(wait);
       // 发起前记录时间戳，保证下一发的间隔从这里算起。
       this.lastSendAt = Date.now();

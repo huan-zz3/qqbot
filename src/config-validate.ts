@@ -301,6 +301,10 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
     }
   }
 
+  // 发送节流：基础间隔与随机抖动上界都必须非负（负数会让等待时间倒挂）。
+  if (!(cfg.napcat.sendIntervalMs >= 0)) errors.push(`NAPCAT_SEND_INTERVAL_MS 不能为负数（当前 ${cfg.napcat.sendIntervalMs}）`);
+  if (!(cfg.napcat.sendJitterMs >= 0)) errors.push(`NAPCAT_SEND_JITTER_MS 不能为负数（当前 ${cfg.napcat.sendJitterMs}）`);
+
   // 会话历史：maxAgeMs 0 表示关闭按时间裁剪；上下文窗口不能超过保留环（否则会被静默裁掉）。
   if (cfg.history.maxAgeMs < 0) {
     errors.push(`HISTORY_MAX_AGE_MS 必须 >= 0（0 表示关闭按时间裁剪），当前为 ${cfg.history.maxAgeMs}`);

@@ -254,7 +254,10 @@ export function buildConfig() {
       reconnectMs: num("NAPCAT_RECONNECT_MS", 3000),
       heartbeatTimeoutMs: num("NAPCAT_HEARTBEAT_TIMEOUT_MS", 30000),
       actionTimeoutMs: num("NAPCAT_ACTION_TIMEOUT_MS", 15000),
+      // 相邻两发的基础间隔（毫秒）。
       sendIntervalMs: num("NAPCAT_SEND_INTERVAL_MS", 800),
+      // 叠加在基础间隔之上的随机抖动上界（毫秒），实际间隔 = 基础 + 0~该值；0 表示关闭抖动。
+      sendJitterMs: num("NAPCAT_SEND_JITTER_MS", 400),
     },
     // 机器人身份、白名单与状态文件。
     bot: {
