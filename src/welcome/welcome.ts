@@ -21,6 +21,8 @@ import { logger } from "../logger.js";
 import type { NapcatClient } from "../napcat/client.js";
 import { textSegment } from "../napcat/message.js";
 import type { GroupIncreaseEvent, Segment } from "../napcat/types.js";
+// 仅类型引用 runtime 的投图接口（import type 在运行时被擦除，不产生循环依赖）。
+import type { ShadowImageSink } from "../chat/runtime.js";
 
 /** 一份图片载荷：原始字节与 MIME（下载的头像、导演参考图、生成的欢迎图共用同一形状）。 */
 type ImagePayload = { bytes: Buffer; mime: string };
@@ -54,6 +56,8 @@ export type WelcomeDeps = {
     userPrompt: string;
     reference?: ImagePayload;
   }) => Promise<string>;
+  // 旁路投图：欢迎图发送成功后写进会话历史供后续生图当参考图；未接线时不写。
+  sink?: ShadowImageSink;
 };
 
 /** 入群欢迎主体：监听入群通知并 @ 新成员发送固定文本，可选补发欢迎图。 */
@@ -217,13 +221,37 @@ export class Welcome {
     const segments: Segment[] = [{ type: "at", data: { qq: String(event.user_id) } }];
     if (caption) segments.push(textSegment(" "), textSegment(image.text));
     segments.push({ type: "image", data: { file: `base64://${picture.bytes.toString("base64")}` } });
+    let messageId: number | undefined;
+    let sent = false;
     try {
-      await this.deps.client.sendMessage({ groupId }, segments);
+      messageId = await this.deps.client.sendMessage({ groupId }, segments);
+      sent = true;
       logger.info(
         `[welcome] 群 ${groupId} 已给新成员 ${event.user_id} 发送欢迎图（风格 ${styleName}，${caption ? "带配文" : "无配文"}）`,
       );
     } catch (error) {
       logger.warn(`[welcome] 群 ${groupId} 欢迎图发送失败（${caption ? "带配文" : "无配文"}）: ${(error as Error).message}`);
+    }
+
+    // 投图独立于发送：图已发出，写参考图失败绝不能记成「发送失败」，也不能让异常冒泡。
+    if (sent) {
+      try {
+        this.deps.sink?.addShadowImage(
+          { groupId },
+          {
+            bytes: picture.bytes,
+            mime: picture.mime,
+            note: `欢迎 ${name} 入群的配图`,
+            prompt: finalPrompt,
+            style: styleName,
+            messageId: typeof messageId === "number" ? messageId : undefined,
+          },
+        );
+      } catch (error) {
+        logger.warn(
+          `[welcome] 群 ${groupId} 欢迎图投图失败（图已发送，未写入参考图，${caption ? "带配文" : "无配文"}）: ${(error as Error).message}`,
+        );
+      }
     }
   }
 }

@@ -3,8 +3,10 @@
  * 「校验 → 占位 → 通知 →（可选）参考图下载 → 导演改写 → 出图 → 回调」的完整流程。
  *
  * 与其它模块的分工：
- * - 参考图来源：模型可见上下文窗口（runtime.reply() 的 records）里各条消息的 ChatRecord.media
- *   （mface 与无 url 的段不入内，由消息解析层填充）；上一批的图也在清单内，不限本批；
+ * - 参考图来源：模型可见上下文窗口（runtime.reply() 的 records）里的两类图——
+ *   ① 各条消息的 ChatRecord.media（群友发来的图片/表情包；mface 与无 url 的段不入内，由消息解析层填充），
+ *   ② bot 自己生成并发出过的 ChatRecord.generated（进程内存字节，含旁路模块写的影子记录）；
+ *   上一批的图也在清单内，不限本批；
  * - 出图后端：gen/client.ts（全局排队，reserve/ahead/release/generate）；
  * - 风格库：gen/styles.ts（names/list/read；list 的简介写进 style 参数说明，read 的正文交给导演；
  *   目录或文件格式异常时抛 StyleError）；
@@ -23,16 +25,23 @@ import type { StyleInfo } from "../gen/styles.js";
 import type { ChatRecord } from "./history.js";
 import { downloadImage } from "./media.js";
 
-/** 一张可作参考图的图片/表情包：提示词编号、展示标签、下载地址与来源记录。 */
-export type Reference = {
-  /** 提示词里的编号（#n），从 1 递增。 */
-  index: number;
-  /** 展示标签：普通图片或收藏表情包。 */
-  label: "图片" | "表情包";
-  url: string;
-  /** 来源消息记录（用它的 name 展示「来自 某人 的图片」）。 */
-  record: ChatRecord;
-};
+/** 一张可作参考图的图：群友发来的图片/表情包（url 下载）或 bot 自己生成过的图（进程内存字节）。 */
+export type Reference =
+  | {
+      index: number;
+      label: "图片" | "表情包";
+      url: string;
+      /** 来源消息记录（用它的 name 展示「来自 某人 的图片」）。 */
+      record: ChatRecord;
+    }
+  | {
+      index: number;
+      label: "你之前生成的图片";
+      bytes: Buffer;
+      mime: string;
+      /** 来源消息记录（bot 自己的记录；note 用于清单里的「内容：…」）。 */
+      record: ChatRecord;
+    };
 
 /** 一次成功生图的产物：图片字节 + 导演最终提示词（prompt；失败回退中文直拼时是中文）+ 所用风格名。 */
 export type GeneratedPicture = { bytes: Buffer; mime: string; prompt: string; style: string };
@@ -44,8 +53,10 @@ function failText(message: string): string {
 }
 
 /**
- * 从模型可见上下文（runtime.reply() 的 records）里收集可作参考图的图片/表情包段：
- * 按消息时间升序稳定排序（同 time 保持数组原顺序），收集全部、不截断，编号从 1 递增。
+ * 从模型可见上下文（runtime.reply() 的 records）里收集可作参考图的图：
+ * 群友发来的图片/表情包段（record.media）与 bot 自己生成过的图（record.generated，字节为空时跳过）。
+ * 按消息时间升序稳定排序（同 time 保持数组原顺序），同一条记录内先 media 再 generated；
+ * 收集全部、不截断，编号从 1 递增。
  */
 export function collectReferences(records: ChatRecord[]): Reference[] {
   // sort 稳定：time 相同保持传入数组的原顺序。
@@ -55,6 +66,17 @@ export function collectReferences(records: ChatRecord[]): Reference[] {
     for (const medium of record.media ?? []) {
       refs.push({ index: refs.length + 1, label: medium.sticker ? "表情包" : "图片", url: medium.url, record });
     }
+    const generated = record.generated;
+    // 空字节（异常/未完全写入）不能当参考图，跳过。
+    if (generated && generated.bytes.length > 0) {
+      refs.push({
+        index: refs.length + 1,
+        label: "你之前生成的图片",
+        bytes: generated.bytes,
+        mime: generated.mime,
+        record,
+      });
+    }
   }
   return refs;
 }
@@ -62,8 +84,16 @@ export function collectReferences(records: ChatRecord[]): Reference[] {
 /** 参考图清单段（进回复提示词）；没有参考图时返回 undefined（整段消失）。 */
 export function buildReferenceSection(refs: Reference[]): string | undefined {
   if (refs.length === 0) return undefined;
-  const lines = ["当前可用上下文里可作参考图的图片（按出现顺序编号；只有这些能用于改图）："];
-  for (const ref of refs) lines.push(`#${ref.index} 来自 ${ref.record.name} 的${ref.label}`);
+  const lines = ["当前可用上下文里可作参考图的图片（按出现顺序编号；只有这些能用于改图；编号以本清单为准）："];
+  for (const ref of refs) {
+    if ("url" in ref) {
+      lines.push(`#${ref.index} 来自 ${ref.record.name} 的${ref.label}`);
+    } else {
+      // note 取不到（undefined 或被截断成空串）时退回记录正文（形如 [图片：…]）。
+      const note = ref.record.generated?.note || ref.record.text;
+      lines.push(`#${ref.index} 来自 ${ref.label}（内容：${note}）`);
+    }
+  }
   return lines.join("\n");
 }
 
@@ -85,7 +115,7 @@ export type ImageGenToolDeps = {
    * 可不传：强制生图轮不需要「开始画图」的通知。 */
   notice?: (ahead: number) => Promise<void>;
   onGenerated: (picture: GeneratedPicture) => void;
-  /** 参考图下载；缺省走 downloadImage(url, config.images.maxBytes)。 */
+  /** 参考图下载；仅 url 变体（群友图片/表情包）使用，缺省走 downloadImage(url, config.images.maxBytes)。 */
   download?: (url: string) => Promise<{ bytes: Buffer; mime: string }>;
 };
 
@@ -176,19 +206,24 @@ export function imageGenTool(deps: ImageGenToolDeps): Tool {
       // 通知由实现方保证不抛（同 opencode onStart 的契约）：带上它前面还有几张（0 = 没在排队）。
       // 未传通知（如强制生图轮）时跳过，不报错。
       if (deps.notice) await deps.notice(deps.client.ahead(ticket));
-      // 参考图下载：动图不支持（生图端点收不了多帧）；失败释放名额。
+      // 参考图取值：url 变体要下载（动图不支持，生图端点收不了多帧）；bytes 变体（bot 自己生成的图）
+      // 直接用内存字节，不下载、不做 gif 检查。失败释放名额。
       let reference: { bytes: Buffer; mime: string } | undefined;
       if (ref) {
-        try {
-          const image = await (deps.download?.(ref.url) ?? downloadImage(ref.url, config.images.maxBytes));
-          if (image.mime === "image/gif") {
+        if ("url" in ref) {
+          try {
+            const image = await (deps.download?.(ref.url) ?? downloadImage(ref.url, config.images.maxBytes));
+            if (image.mime === "image/gif") {
+              deps.client.release(ticket);
+              return failText("参考图是动图，不支持");
+            }
+            reference = image;
+          } catch (error) {
             deps.client.release(ticket);
-            return failText("参考图是动图，不支持");
+            return failText(`参考图下载失败：${(error as Error).message.slice(0, 120)}`);
           }
-          reference = image;
-        } catch (error) {
-          deps.client.release(ticket);
-          return failText(`参考图下载失败：${(error as Error).message.slice(0, 120)}`);
+        } else {
+          reference = { bytes: ref.bytes, mime: ref.mime };
         }
       }
       // 导演改写：带参考图且未配导演端点时跳过（回退端点不收图）；导演失败也回退中文直拼。

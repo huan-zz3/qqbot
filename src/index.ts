@@ -367,6 +367,8 @@ async function main(): Promise<void> {
     imageGen,
     todayGirl,
   });
+  // 旁路图（今日女友）发成功后写进会话历史，供后续 generate_image 当参考图。
+  if (runtime) todayGirl?.setSink(runtime);
   // 群管理依赖 decider；启用了却没有 decider 时明确告警，而不是静默失效。
   if (config.moderation.enabled) {
     if (decider) moderation = new Moderation({ client, decider, power, handoff });
@@ -428,7 +430,7 @@ async function main(): Promise<void> {
         process.exit(1);
       }
     }
-    welcome = new Welcome({ client, power, imageGen });
+    welcome = new Welcome({ client, power, imageGen, sink: runtime });
   }
 
   // 定时执行本地 shell 命令：启用时逐项校验，任务为空 / 成对变量缺一 / cron 非法即报错退出，避免静默不执行。

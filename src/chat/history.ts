@@ -21,6 +21,20 @@ export type Scope = "group" | "private";
 /** 被引用（回复）的消息快照：作者展示名、正文、是否来自 bot，以及作者 QQ（可能缺失）。 */
 export type Quote = { name: string; text: string; fromBot: boolean; userId?: number };
 
+/** bot 自己生成并成功发出的图片（进程内存持有；随记录一起被裁剪回收）。 */
+export type GeneratedImage = {
+  /** 原始图片字节。注意：可能数 MB，禁止整体 JSON 序列化或打进日志。 */
+  bytes: Buffer;
+  /** 图片 MIME（出图时已知，勿丢）。 */
+  mime: string;
+  /** 展示与参考图清单用的摘要（GEN_NOTE_MAX_CHARS 截断）。 */
+  note: string;
+  /** 导演最终提示词（未截断；回退中文直拼时是中文）。 */
+  prompt: string;
+  /** 生图风格名。 */
+  style: string;
+};
+
 /**
  * 一条会话消息记录。
  * 记录进入历史后，表情包/图片描述、@ 展示名、引用内容等字段仍可能异步补齐，
@@ -56,8 +70,13 @@ export type ChatRecord = {
   media?: Array<{ url: string; sticker: boolean }>;
   // 表情包描述、@ 展示名、引用内容全部补齐后 resolve。
   ready?: Promise<void>;
-  // 这条消息触发的 opencode 成功结论；只有 reply.buildTranscript 可以渲染，decider 与记忆整理不得读取。
+  // 本条消息触发的 opencode 成功结论；只有 reply.buildTranscript 可以渲染，decider 与记忆整理不得读取。
   opencodeNotes?: string[];
+  // bot 自己生成并成功发出的图片；作 generate_image 的参考图，随记录裁剪一起回收（含大 Buffer，禁止整体序列化/打日志）。
+  generated?: GeneratedImage;
+  // 影子记录：旁路模块（今日女友/入群欢迎图）代 bot 写入的图片记录，仅供上下文与参考图使用；
+  // 不计入 presence 的 bot 条数（见 presence()），引用判定与复读检测也要跳过它。
+  shadow?: true;
 };
 
 // 引用原文在记录里的最大字符数，超出截断加省略号，避免旧消息原文挤占上下文。
@@ -249,6 +268,9 @@ export class SessionHistory {
 
   /**
    * 统计最近 windowMs 内的发言情况；lastBotAt 不受窗口限制（同一次遍历得出）。
+   * 注意 bot 计数有意跳过 shadow 影子记录（旁路模块代 bot 写的图片记录）：bot 计数用于判断
+   * bot 是否在刷屏，影子图不是 bot 主动发言、不该算刷屏；而 lastBotAt 代表 bot 真的发过东西，
+   * 因此仍计入 shadow——两者口径不一致是有意的。
    * @param windowMs 统计窗口（毫秒）
    * @param now 当前时间戳（毫秒）
    */
@@ -263,7 +285,8 @@ export class SessionHistory {
       // 窗口外的记录不计入统计，但继续向前找 lastBotAt
       if (now - record.time > windowMs) continue;
       total++;
-      if (record.fromBot) bot++;
+      // 影子记录不算 bot 的刷屏计数（lastBotAt 仍计入，见上方说明）。
+      if (record.fromBot && !record.shadow) bot++;
     }
     return { bot, total, lastBotAt };
   }

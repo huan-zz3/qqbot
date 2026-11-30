@@ -53,19 +53,27 @@ type Picture = { bytes: Buffer; mime: string };
 
 /** 组装带记录器的 Welcome：fake client / imageGen / download / director。 */
 function setup(
-  options: { downloadFails?: boolean; directorFails?: boolean; textFails?: boolean } = {},
+  options: { downloadFails?: boolean; directorFails?: boolean; textFails?: boolean; imageFails?: boolean } = {},
 ) {
   const sent: { target: unknown; message: unknown[] }[] = [];
   const actions: string[] = [];
   const generated: { prompt: string; reference?: Picture }[] = [];
   const directed: { styleText: string; userPrompt: string; reference?: Picture }[] = [];
+  const shadowCalls: Array<{
+    target: { groupId: number } | { userId: number };
+    payload: { bytes: Buffer; mime: string; note: string; prompt: string; style: string; messageId?: number };
+  }> = [];
 
   const client = {
     selfId: 100,
     sendMessage: async (target: unknown, message: unknown[]) => {
       if (options.textFails) throw new Error("send blocked");
+      // imageFails 只让带图片段的那条失败，文本那条照常发出。
+      if (options.imageFails && (message as { type: string }[]).some((seg) => seg.type === "image")) {
+        throw new Error("image blocked");
+      }
       sent.push({ target, message });
-      return 1;
+      return sent.length;
     },
     callAction: async (action: string) => {
       actions.push(action);
@@ -107,8 +115,13 @@ function setup(
     imageGen,
     download,
     director,
+    sink: {
+      addShadowImage(target, payload) {
+        shadowCalls.push({ target, payload });
+      },
+    },
   });
-  return { welcome, sent, generated, directed, actions };
+  return { welcome, sent, generated, directed, actions, shadowCalls };
 }
 
 const imageSeg = (file: string) => ({ type: "image", data: { file } });
@@ -206,4 +219,36 @@ test("a second event within the rate limit sends text but no image", async () =>
   assert.equal((sent[2]!.message[0] as { type: string }).type, "at");
   const images = sent.filter((item) => item.message.some((seg) => (seg as { type: string }).type === "image"));
   assert.equal(images.length, 1);
+});
+
+test("a sent welcome image is pushed to the shadow sink with its message id", async () => {
+  const { welcome, shadowCalls } = setup();
+  welcome.handle(groupIncrease(7));
+  await wait(100);
+
+  assert.equal(shadowCalls.length, 1);
+  const call = shadowCalls[0]!;
+  assert.deepEqual(call.target, { groupId: 500 });
+  assert.equal(call.payload.note, "欢迎 小明 入群的配图");
+  assert.equal(call.payload.prompt, "directed english prompt");
+  assert.equal(call.payload.style, "anime");
+  assert.equal(call.payload.bytes.toString(), "IMG");
+  // 文本那条（sent[0]）不算，图那条是 sent[1]，返回的 messageId 是 2。
+  assert.equal(call.payload.messageId, 2);
+});
+
+test("the text message is not pushed to the shadow sink", async () => {
+  const { welcome, shadowCalls } = setup({ downloadFails: true });
+  welcome.handle(groupIncrease(7));
+  await wait(100);
+  // 只发了文本，没有图 → 不投图。
+  assert.equal(shadowCalls.length, 0);
+});
+
+test("a failed image send does not push to the shadow sink", async () => {
+  const { welcome, shadowCalls } = setup({ imageFails: true });
+  welcome.handle(groupIncrease(7));
+  await wait(100);
+  // 文本发成功、图发送失败：不投图。
+  assert.equal(shadowCalls.length, 0);
 });

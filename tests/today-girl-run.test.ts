@@ -69,6 +69,10 @@ type Harness = {
   generator: TodayGirl;
   archive: ReturnType<typeof openArchive>;
   releaseCalls: number[];
+  shadowCalls: Array<{
+    target: { groupId: number } | { userId: number };
+    payload: { bytes: Buffer; mime: string; note: string; prompt: string; style: string; messageId?: number };
+  }>;
   setNow: (value: number) => void;
   setDirector: (fn: ((input: { styleText: string; userPrompt: string; tags?: string; negative?: string }) => Promise<string>) | undefined) => void;
 };
@@ -90,6 +94,7 @@ function harness(
   let currentNow = options.now ?? NOW_IN_SLOT;
   const sends: Harness["sends"] = [];
   const releaseCalls: number[] = [];
+  const shadowCalls: Harness["shadowCalls"] = [];
 
   const deps: TodayGirlDeps = {
     client: {
@@ -97,6 +102,11 @@ function harness(
         if (options.sendError) throw options.sendError;
         sends.push({ groupId: target.groupId, segments });
         return 1;
+      },
+    },
+    sink: {
+      addShadowImage(target, payload) {
+        shadowCalls.push({ target, payload });
       },
     },
     imageGen: {
@@ -138,6 +148,7 @@ function harness(
     generator,
     archive,
     releaseCalls,
+    shadowCalls,
     setNow: (value) => {
       currentNow = value;
     },
@@ -390,4 +401,43 @@ test("activeIn：生效群命中 true、群外 false、总开关关闭 false", (
   } finally {
     config.todayGirl.enabled = previous;
   }
+});
+
+test("发送成功 → 把影子图投进会话历史（带 messageId 与画像摘要）", async (t) => {
+  const h = harness(t);
+  h.generator.handle(event({ group_id: 101 }));
+  await flush();
+
+  assert.equal(h.sends.length, 1);
+  assert.equal(h.shadowCalls.length, 1);
+  const call = h.shadowCalls[0]!;
+  assert.deepEqual(call.target, { groupId: 101 });
+  assert.equal(call.payload.note, "群名片小明 的今日女友画像");
+  assert.equal(call.payload.prompt, "final english prompt from director");
+  assert.equal(call.payload.style, "s1");
+  assert.equal(call.payload.messageId, 1);
+  assert.equal(call.payload.bytes.toString(), "fake-png-bytes");
+});
+
+test("发送失败 → 不投影子图", async (t) => {
+  const h = harness(t, { sendError: new Error("NapCat 掉线") });
+  h.generator.handle(event({ group_id: 109 }));
+  await flush();
+
+  assert.equal(h.sends.length, 0);
+  assert.equal(h.shadowCalls.length, 0);
+});
+
+test("setSink 可后置接线：未接线时不投图", async (t) => {
+  const h = harness(t);
+  delete h.deps.sink;
+  h.generator.handle(event({ group_id: 102 }));
+  await flush();
+  assert.equal(h.sends.length, 1);
+  assert.equal(h.shadowCalls.length, 0);
+
+  h.generator.setSink({ addShadowImage: (target, payload) => h.shadowCalls.push({ target, payload }) });
+  h.generator.handle(event({ group_id: 103, user_id: 10002 }));
+  await flush();
+  assert.equal(h.shadowCalls.length, 1);
 });

@@ -321,6 +321,12 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
   if (!(cfg.napcat.sendJitterMs >= 0)) errors.push(`NAPCAT_SEND_JITTER_MS 不能为负数（当前 ${cfg.napcat.sendJitterMs}）`);
 
   // 会话历史：maxAgeMs 0 表示关闭按时间裁剪；上下文窗口不能超过保留环（否则会被静默裁掉）。
+  // maxMessages 必须 >= 1：runtime 判断「最后一条非 shadow 记录」依赖 recent(maxMessages) 覆盖全部保留记录。
+  if (!Number.isInteger(cfg.history.maxMessages) || cfg.history.maxMessages < 1) {
+    errors.push(
+      `HISTORY_MAX_MESSAGES 必须为正整数（当前 ${cfg.history.maxMessages}）：0 或负数会让「最后一条非 shadow 记录」的判定失去意义`,
+    );
+  }
   if (cfg.history.maxAgeMs < 0) {
     errors.push(`HISTORY_MAX_AGE_MS 必须 >= 0（0 表示关闭按时间裁剪），当前为 ${cfg.history.maxAgeMs}`);
   }

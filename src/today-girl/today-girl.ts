@@ -16,6 +16,8 @@ import type { TagLibrary, TagRecipe } from "../gen/tags.js";
 import { dayKey, shanghaiMinutes, slotIndexOf } from "./day.js";
 import { parseQuota, type QuotaSlot } from "./quota.js";
 import type { ArchivedPerson, TodayGirlArchive } from "./archive.js";
+// 仅类型引用 runtime 的投图接口（import type 在运行时被擦除，不产生循环依赖）。
+import type { ShadowImageSink } from "../chat/runtime.js";
 
 /** 生图后端（只列本模块用到的能力，便于测试注入）。 */
 export type TodayGirlImageBackend = {
@@ -41,6 +43,8 @@ export type TodayGirlDeps = {
   random?: () => number;
   /** 测试注入：当前时间（毫秒）；缺省 Date.now。 */
   now?: () => number;
+  /** 旁路投图：图片发送成功后写进会话历史供后续生图当参考图；未接线时不写。 */
+  sink?: ShadowImageSink;
 };
 
 /** 同人竞态防线：in-flight claim 保证同一 QQ 只有一个 run 走到 record，故 record 前不再复查。 */
@@ -54,6 +58,11 @@ export class TodayGirl {
 
   constructor(deps: TodayGirlDeps) {
     this.deps = deps;
+  }
+
+  /** 接线旁路投图（index.ts 在 runtime 建好后调用）；不接线则旁路图不写会话历史。 */
+  setSink(sink: ShadowImageSink): void {
+    this.deps.sink = sink;
   }
 
   /** 消息事件入口：同步返回，异步跑，不抛（内部 catch）。 */
@@ -236,12 +245,35 @@ export class TodayGirl {
       }
       segments.push({ type: "image", data: { file: `base64://${picture.bytes.toString("base64")}` } });
 
+      let messageId: number | undefined;
+      let sent = false;
       try {
-        await this.deps.client.sendMessage({ groupId }, segments);
+        const id = await this.deps.client.sendMessage({ groupId }, segments);
+        messageId = typeof id === "number" ? id : undefined;
+        sent = true;
         logger.info("[today-girl] 已发送", `QQ=${qq}`, `群=${groupId}`);
       } catch (error) {
         // 不补发文本、不删档案：只记 warn，交给运维可见。
         logger.warn("[today-girl] 发送失败", `QQ=${qq}`, `群=${groupId}`, error);
+      }
+
+      // 投图独立于发送：图已发出，写参考图失败绝不能记成「发送失败」，也不能让异常冒泡。
+      if (sent) {
+        try {
+          this.deps.sink?.addShadowImage(
+            { groupId },
+            {
+              bytes: picture.bytes,
+              mime: picture.mime,
+              note: `${person.name} 的今日女友画像`,
+              prompt,
+              style: styleName,
+              messageId: typeof messageId === "number" ? messageId : undefined,
+            },
+          );
+        } catch (error) {
+          logger.warn("[today-girl] 投图失败（图已发送，未写入参考图）", `QQ=${qq}`, `群=${groupId}`, error);
+        }
       }
     } finally {
       // 幂等：真实 client 的 generate 成功/失败也会删同一 ticket，这里兜住任何提前返回。

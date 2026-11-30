@@ -53,7 +53,8 @@ export type ReplyPart =
   | { kind: "text"; text: string }
   | { kind: "sticker"; id: number }
   | { kind: "voice"; text: string; emotion?: VoiceEmotion }
-  | { kind: "image"; bytes: Buffer; mime: string; note: string };
+  // prompt/style 供调用方（如 runtime 写 ChatRecord.generated）取用；不传即 undefined。
+  | { kind: "image"; bytes: Buffer; mime: string; note: string; prompt?: string; style?: string };
 
 /** planSends 算出的发送计划：单个片段，或一整段合并转发。 */
 export type Outgoing = { kind: "part"; part: ReplyPart } | { kind: "forward"; text: string };
@@ -355,18 +356,21 @@ export function dropRepeatedEndings(parts: ReplyPart[], recentBotTexts: string[]
 /**
  * 把生成的图片片段插进回复片段序列：所有文字之后、第一个非文字片段（语音/表情包）之前；
  * 没有非文字片段时追加末尾。纯函数：不修改入参，返回新数组。
- * @param images 本轮生成的图片（bytes/mime/note），按生成顺序插入。
+ * @param images 本轮生成的图片（bytes/mime/note，可选 prompt/style），按生成顺序插入。
  */
 export function insertImages(
   parts: ReplyPart[],
-  images: Array<{ bytes: Buffer; mime: string; note: string }>,
+  images: Array<{ bytes: Buffer; mime: string; note: string; prompt?: string; style?: string }>,
 ): ReplyPart[] {
   if (images.length === 0) return parts;
+  // prompt/style 用条件展开：调用方未提供时不产生 undefined 键，保持产物形状与改动前一致。
   const inserted: ReplyPart[] = images.map((image): ReplyPart => ({
     kind: "image",
     bytes: image.bytes,
     mime: image.mime,
     note: image.note,
+    ...(image.prompt !== undefined ? { prompt: image.prompt } : {}),
+    ...(image.style !== undefined ? { style: image.style } : {}),
   }));
   const at = parts.findIndex((part) => part.kind !== "text");
   return at === -1 ? [...parts, ...inserted] : [...parts.slice(0, at), ...inserted, ...parts.slice(at)];

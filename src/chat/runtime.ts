@@ -53,7 +53,7 @@ import { archiveKindOf, type ArchiveRequest } from "./archive.js";
 import { banUser, bannedIds, formatBanList, parseBanCommand, unbanUser, type BanCommand } from "./bans.js";
 import { decide, isDirect, type GateDecision, type Decider } from "./gate.js";
 import type { FileRef } from "./files.js";
-import { SessionHistory, formatLine, type ChatRecord, type Quote, type Scope } from "./history.js";
+import { SessionHistory, formatLine, type ChatRecord, type GeneratedImage, type Quote, type Scope } from "./history.js";
 import { buildReferenceSection, collectReferences, imageGenTool, type GeneratedPicture } from "./image-gen.js";
 import type { ImageDescriber } from "./images.js";
 import type { Materials } from "./materials.js";
@@ -153,6 +153,20 @@ export { MEDIA_WAIT_MS };
 
 // 待整理记忆批的条数上限：超过即立即整理，防止延迟窗被连续回复不停重置而无限累积。
 const MEMORY_LEARN_PENDING_MAX = 200;
+
+// 进程级「机器人生成图」字节预算：所有会话保留的 generated 字节总和上限，超出后从最旧的开始丢字节。
+const GENERATED_BUDGET_BYTES = 128 * 1024 * 1024;
+
+/**
+ * 旁路模块往会话历史投图的最小接口；由 ChatRuntime 实现。
+ * 用 type-only import 在旁路模块里引用它可避免运行时循环依赖。
+ */
+export type ShadowImageSink = {
+  addShadowImage(
+    target: { groupId: number } | { userId: number },
+    payload: { bytes: Buffer; mime: string; note: string; prompt: string; style: string; messageId?: number },
+  ): void;
+};
 
 /**
  * 聊天运行时：接管 NapCat 消息事件，按会话编排防抖、判断、生成、发送与记忆整理。
@@ -295,13 +309,24 @@ export class ChatRuntime {
   private session(event: MessageEvent): Session {
     const scope: Scope = event.message_type;
     const key = scope === "group" ? `group:${event.group_id}` : `private:${event.user_id}`;
+    const target: SendTarget = scope === "group" ? { groupId: event.group_id! } : { userId: event.user_id };
+    const label =
+      scope === "group" ? String(event.group_id) : event.sender?.nickname || String(event.user_id);
+    return this.sessionOf(scope, key, target, label);
+  }
+
+  /**
+   * 取（或首次创建）指定作用域与键的会话；首次创建群会话时异步加载群名。
+   * session(event) 与 addShadowImage 共用，保证两侧拿到的是同一个会话对象。
+   */
+  private sessionOf(scope: Scope, key: string, target: SendTarget, label: string): Session {
     let session = this.sessions.get(key);
     if (!session) {
       session = {
         key,
         scope,
-        target: scope === "group" ? { groupId: event.group_id! } : { userId: event.user_id },
-        label: scope === "group" ? String(event.group_id) : event.sender?.nickname || String(event.user_id),
+        target,
+        label,
         history: new SessionHistory(config.history.maxMessages, config.history.maxAgeMs, key),
         pending: [],
         firstPendingAt: undefined,
@@ -313,7 +338,7 @@ export class ChatRuntime {
       };
       this.sessions.set(key, session);
       // 群名异步加载；失败时 label 保持群号。
-      if (scope === "group") void this.loadGroupName(session, event.group_id!);
+      if (scope === "group" && target.groupId !== undefined) void this.loadGroupName(session, target.groupId);
     }
     return session;
   }
@@ -767,8 +792,8 @@ export class ChatRuntime {
       logger.warn(`[gen] ${session.key} 强制生图没有产出图片（失败/队列满/模型未调用），本轮保持静默`);
       return;
     }
-    // 机器人最近发过的文本，用来检查是否在复读同一个结尾。
-    const recentBot = records.filter((record) => record.fromBot).map((record) => record.text);
+    // 机器人最近发过的文本，用来检查是否在复读同一个结尾（影子图文本 [图片：…] 会挤掉真实窗口，必须排除）。
+    const recentBot = records.filter((record) => record.fromBot && !record.shadow).map((record) => record.text);
     // 生成的图片插入片段序列（所有文字之后、第一个非文字片段之前）；note 是写进历史的摘要。
     const withImages = insertImages(
       dropRepeatedEndings(generated, recentBot),
@@ -776,6 +801,8 @@ export class ChatRuntime {
         bytes: picture.bytes,
         mime: picture.mime,
         note: picture.prompt.slice(0, config.gen.noteMaxChars),
+        prompt: picture.prompt,
+        style: picture.style,
       })),
     );
     // 结论随触发消息留存；即使本条回复没产出内容也挂上（记录仍在历史里）。
@@ -792,9 +819,10 @@ export class ChatRuntime {
       return;
     }
 
-    // 群聊里且回复期间对话又往前走了（最后一条已不是目标消息）时才带引用，避免显得答非所问。
-    const quote =
-      session.scope === "group" && target.messageId !== undefined && session.history.last() !== target;
+    // 群聊里且回复期间对话又往前走了（最后一条非影子记录已不是目标消息）时才带引用，避免显得答非所问。
+    // 影子记录（旁路发图）不算「真实对话」，不能抢走 last 位置。
+    const lastReal = [...session.history.recent(config.history.maxMessages)].reverse().find((record) => !record.shadow);
+    const quote = session.scope === "group" && target.messageId !== undefined && lastReal !== target;
 
     const members = this.members(session);
     // 引用只挂第一条文本消息：语音/图片天然不带引用段（见 sendVoice / sendImage），转发不挂。
@@ -817,7 +845,13 @@ export class ChatRuntime {
       if (!sent) continue;
       // 图片单独走 sendImage：失败退兜底文本、不重试图片本身（见 sendImage）。
       if (item.part.kind === "image") {
-        await this.sendImage(session, sent.segments, sent.text);
+        await this.sendImage(session, sent.segments, sent.text, {
+          bytes: item.part.bytes,
+          mime: item.part.mime,
+          note: item.part.note,
+          prompt: item.part.prompt ?? item.part.note,
+          style: item.part.style ?? "",
+        });
         continue;
       }
       const segments = quoted ? [replySegment(target.messageId!), ...sent.segments] : sent.segments;
@@ -1018,13 +1052,20 @@ export class ChatRuntime {
    * 补发也失败则抛出，交给 process 的「处理失败」。不带引用段（引用只挂文本消息）。
    * @param segments 图片消息段（base64 直发）。
    * @param text 写进历史的展示文本（[图片：提示词摘要]）。
+   * @param picture 成功送达时写进记录 generated 的图片本体；降级文本绝不带它（图没送达，不能进参考图池）。
    */
-  private async sendImage(session: Session, segments: Segment[], text: string): Promise<void> {
+  private async sendImage(
+    session: Session,
+    segments: Segment[],
+    text: string,
+    picture?: GeneratedImage,
+  ): Promise<void> {
     try {
       const id = await this.deps.client.sendMessage(session.target, segments);
-      this.recordSent(session, id, text);
+      this.recordSent(session, id, text, undefined, picture);
     } catch (error) {
       logger.error(`[send] ${session.key} 图片发送失败:`, (error as Error).message);
+      logger.debug(`[gen] ${session.key} 图片未送达，不入参考图池`);
       const fallback = config.gen.sendFailText;
       this.recordSent(session, await this.deps.client.sendMessage(session.target, [textSegment(fallback)]), fallback);
     }
@@ -1040,8 +1081,17 @@ export class ChatRuntime {
     logger.info(`[send] ${session.key} ${text}`);
   }
 
-  /** 把机器人自己发出的消息写入历史并记日志；这类记录的各 @/回复标记恒为 false。 */
-  private recordSent(session: Session, messageId: number | undefined, text: string, quote?: Quote): void {
+  /**
+   * 把机器人自己发出的消息写入历史并记日志；这类记录的各 @/回复标记恒为 false。
+   * @param picture 图片成功送达时的本体；写进记录的 generated 供后续 generate_image 当参考图。
+   */
+  private recordSent(
+    session: Session,
+    messageId: number | undefined,
+    text: string,
+    quote?: Quote,
+    picture?: GeneratedImage,
+  ): void {
     session.history.add({
       quote,
       messageId,
@@ -1053,9 +1103,72 @@ export class ChatRuntime {
       atBot: false,
       replyToBot: false,
       mentionsBot: false,
+      ...(picture ? { generated: picture } : {}),
     });
+    if (picture) this.trimGeneratedBudget();
     // 机器人自己发了言，累计归零 + 记日志（含普通回复、合并转发与降级）。
     this.markSent(session, text);
+  }
+
+  /**
+   * 旁路模块（今日女友/入群欢迎图）发送成功后把图片写进会话历史，供后续 generate_image 当参考图。
+   * 只写历史：不推 pending、不调 markSent（不归零 sinceBot）、不进记忆学习。
+   * 会话不存在时创建（与 handle() 用同一套 session()）。
+   */
+  addShadowImage(
+    target: { groupId: number } | { userId: number },
+    payload: { bytes: Buffer; mime: string; note: string; prompt: string; style: string; messageId?: number },
+  ): void {
+    // TODO(shadow-limit): SessionHistory 未暴露删除接口，本轮不实现每会话 8 条上限。
+    const session =
+      "groupId" in target
+        ? this.sessionOf("group", `group:${target.groupId}`, target, String(target.groupId))
+        : this.sessionOf("private", `private:${target.userId}`, target, String(target.userId));
+    session.history.add({
+      messageId: payload.messageId,
+      userId: this.deps.client.selfId ?? 0,
+      name: config.bot.name,
+      text: `[图片：${payload.note}]`,
+      time: Date.now(),
+      fromBot: true,
+      shadow: true,
+      atBot: false,
+      replyToBot: false,
+      mentionsBot: false,
+      generated: {
+        bytes: payload.bytes,
+        mime: payload.mime,
+        note: payload.note,
+        prompt: payload.prompt,
+        style: payload.style,
+      },
+    });
+    this.trimGeneratedBudget();
+  }
+
+  /**
+   * 进程级生成图字节预算：超出后从最旧的 generated 开始丢弃字节（记录与文本保留，
+   * 清单自然跳过无字节的图），直到回到预算内。遍历范围是各会话当前保留的记录（recent 全体）。
+   */
+  private trimGeneratedBudget(): void {
+    // 先收集所有带 generated 的记录（按时间升序），统计总量。
+    const images: { record: ChatRecord }[] = [];
+    let total = 0;
+    for (const session of this.sessions.values()) {
+      for (const record of session.history.recent(config.history.maxMessages)) {
+        if (!record.generated) continue;
+        total += record.generated.bytes.length;
+        images.push({ record });
+      }
+    }
+    if (total <= GENERATED_BUDGET_BYTES) return;
+    images.sort((a, b) => a.record.time - b.record.time);
+    for (const { record } of images) {
+      if (total <= GENERATED_BUDGET_BYTES) break;
+      total -= record.generated!.bytes.length;
+      record.generated = undefined;
+      logger.info(`[gen] 生成图字节超预算，丢弃最旧的图片字节（剩余 ${total}）`);
+    }
   }
 
   // 本群成员的显示名 → QQ 号映射，供回复里的 "@名字" 发成真 @。

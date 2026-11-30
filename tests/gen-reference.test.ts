@@ -4,9 +4,13 @@
  * 覆盖：
  * - collectReferences：按消息时间升序编号（同 time 保持数组原顺序）、表情包标签、
  *   无 media 的记录跳过、收集全部不设上限、上下文里更早批次（上一批）的图也收集；
+ *   bot 自己生成的图（record.generated）与 media 一并收集、同记录内编号连续，
+ *   bytes 为空的 generated 跳过；
  * - buildReferenceSection：空清单返回 undefined；非空给出「#n 来自 某人 的图片/表情包」清单；
+ *   bytes 变体（生成图）输出「来自 你之前生成的图片（内容：…）」，url/bytes 混排编号连续；
  * - imageGenTool：参数非法不占位、同轮去重、队列满文案透出与占位回滚、
  *   参考图动图拒绝并释放名额、
+ *   bytes 变体参考图不下载（download 桩抛错也不影响）、generate 收到 {bytes, mime}、
  *   导演失败回退中文直拼仍出图、成功经 onGenerated 回报且用导演输出、
  *   无参考图时 generate 收到 reference: undefined、
  *   reference 传数字字符串（线上实测 "1"）照常命中、
@@ -367,4 +371,81 @@ test("notice receives the ahead count", async () => {
     assert.match(out, /^图片已生成/);
   });
   assert.deepEqual(log.notices, [2]);
+});
+
+/** 构造一张 bot 自己生成的图（bytes 默认非空）。 */
+function generated(overrides: { bytes?: Buffer; mime?: string; note?: string; prompt?: string; style?: string } = {}) {
+  return {
+    bytes: overrides.bytes ?? Buffer.from("gen-png"),
+    mime: overrides.mime ?? "image/png",
+    note: overrides.note ?? "一只蓝猫",
+    prompt: overrides.prompt ?? "a blue cat",
+    style: overrides.style ?? "watercolor",
+  };
+}
+
+/** 构造一条带 generated 的记录（可选 media 混排）。 */
+function recordWithGenerated(
+  time: number,
+  name: string,
+  gen: ReturnType<typeof generated>,
+  media?: Array<{ url: string; sticker: boolean }>,
+): ChatRecord {
+  return { ...record(time, name, media), fromBot: true, generated: gen };
+}
+
+// bot 自己生成的图与 media 一并收集：同一条记录内 media 在前、generated 在后，编号连续；
+// bytes 为空的 generated 跳过（异常/未完成写入不能当参考图）。
+test("collectReferences includes generated images and skips empty bytes", () => {
+  const a = recordWithGenerated(100, "bot", generated({ note: "蓝猫" }), [{ url: "http://a/1", sticker: false }]);
+  const b = recordWithGenerated(200, "bot", generated({ bytes: Buffer.alloc(0), note: "空的" }));
+  const refs = collectReferences([b, a]);
+  assert.deepEqual(
+    refs.map((item) => [item.index, item.label, "url" in item ? item.url : "bytes"]),
+    [
+      [1, "图片", "http://a/1"],
+      [2, "你之前生成的图片", "bytes"],
+    ],
+  );
+  // generated 变体携带记录的 bytes/mime。
+  const bytesRef = refs[1]!;
+  assert.ok(!("url" in bytesRef));
+  assert.deepEqual(bytesRef.bytes, a.generated!.bytes);
+  assert.equal(bytesRef.mime, "image/png");
+});
+
+// 清单：bytes 变体输出「来自 你之前生成的图片（内容：…）」，note 缺失时退回记录正文；
+// url/bytes 混排编号连续、首行声明编号以本清单为准。
+test("buildReferenceSection renders generated images beside url references", () => {
+  const plain = record(100, "张三", [{ url: "http://a/1", sticker: false }]);
+  const genNote = recordWithGenerated(200, "bot", generated({ note: "蓝猫在窗台" }));
+  const genNoNote = recordWithGenerated(300, "bot", generated({ note: "" }));
+  genNoNote.text = "[图片：一只狗]";
+  const refs = collectReferences([plain, genNote, genNoNote]);
+  const text = buildReferenceSection(refs)!;
+  assert.match(text, /#1 来自 张三 的图片/);
+  assert.match(text, /#2 来自 你之前生成的图片（内容：蓝猫在窗台）/);
+  // note 为空字符串时退回 record.text。
+  assert.match(text, /#3 来自 你之前生成的图片（内容：\[图片：一只狗\]）/);
+  assert.match(text, /编号以本清单为准/);
+});
+
+// 选中 bytes 变体：不调用 deps.download（桩直接抛错证明没走下载），
+// generate 收到的 reference 就是记录里的 {bytes, mime}。
+test("a generated reference is used directly without downloading", async () => {
+  const genBytes = Buffer.from("generated-bytes");
+  const genRecord = recordWithGenerated(100, "bot", generated({ bytes: genBytes, mime: "image/webp" }));
+  const refs = collectReferences([genRecord]);
+  const { deps, log } = makeDeps({
+    refs,
+    // 会抛错的下载桩：bytes 变体若走下载就会失败。
+    download: new Error("不该下载"),
+  });
+  const tool = imageGenTool(deps);
+  // 当前 provider（默认 deepseek）不收图：带参考图直接跳过导演，无需 fetch 桩。
+  const out = await tool.handler({ prompt: "改成夜景", style: "watercolor", reference: 1 });
+  assert.match(out, /^图片已生成/);
+  assert.equal(log.downloads.length, 0);
+  assert.deepEqual(log.inputs[0]!.reference, { bytes: genBytes, mime: "image/webp" });
+  assert.equal(log.generated.length, 1);
 });
