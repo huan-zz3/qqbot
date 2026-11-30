@@ -115,8 +115,8 @@ export function parseQuota(raw: string): QuotaSlot[];   // "08:00-12:00:3,12:00-
 `run` 步骤（v2）：
 
 1. `ensureDay(dayKey)`（惰性轮转，见 §4.5）；`slotIndexOf` < 0 → info 跳过（不在配额时段）。
-2. **同步区（无 await）**：`has(qq)` → in-flight claim → `record` 前复查占位；`reserveQuota(groupId, slot.startMinute, slot.count)` 失败 → info 跳过。
-3. 采样（recipe + style 随机）→ `styles.read(style)` → 导演（失败回退直拼）→ `reserve()`（`QueueFullError` 无 ticket，直接 warn 返回，不建档）→ `generate`。
+2. **同步区（无 await）**：`has(qq)` → in-flight claim → `record` 前复查占位；`reserveQuota(groupId, slot.startMinute, slot.count)` 失败 → info 跳过（每个群每个时段只记一次，之后静默）。
+3. 采样（recipe + style 随机）→ `styles.read(style)` → **`reserve()` 先占生图队列名额**（`QueueFullError` 无 ticket，直接 warn 返回，不调导演）→ 导演（失败回退直拼）→ `generate`。
 4. **出图成功即建档**（发送失败不删档案）。
 5. 发送 `[at, " ", TODAY_GIRL_TEXT, image]`；`TODAY_GIRL_TEXT` trim 为空则 `[at, image]`。发送失败只 warn。
 6. 全程不写会话历史、不归零 `sinceBot`、不参与记忆学习、无引用段（与 welcome 同构）。

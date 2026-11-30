@@ -252,6 +252,20 @@ test("生图队列满（reserve 抛错）→ 不发不建档，且不 release", 
   assert.deepEqual(h.releaseCalls, []);
 });
 
+test("生图队列满（reserve 抛错）→ 不调用导演，不烧 LLM", async (t) => {
+  const h = harness(t, { reserveError: new Error("队列满") });
+  let directorCalls = 0;
+  h.setDirector(async () => {
+    directorCalls += 1;
+    return "should-not-be-called";
+  });
+  h.generator.handle(event({ group_id: 107 }));
+  await flush();
+
+  assert.equal(directorCalls, 0);
+  assert.equal(h.sends.length, 0);
+});
+
 test("生图失败 → 不发不建档，release 被调用一次", async (t) => {
   const h = harness(t, { generateError: new Error("上游 500") });
   h.generator.handle(event({ group_id: 108 }));

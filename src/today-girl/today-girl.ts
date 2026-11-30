@@ -4,7 +4,8 @@
  * 独立旁路：不写会话历史、不动 sinceBot、不参与记忆学习、无引用段（与入群欢迎同构）。
  * 并发正确性靠同步区：Node 单线程下「has 复查 → inFlight claim → 预扣配额」之间没有 await，
  * 天然原子；同人跨群并发只会有一个 run 走到出图。
- * 失败取舍：配额预扣不回滚（失败的尝试确实占了全局生图队列容量），出图成功后发送失败也不删档案。
+ * 失败取舍：配额预扣不回滚（失败的尝试确实占了全局生图队列容量）；先占生图队列名额再调导演，
+ * 队列满直接跳过（不为失败白烧导演 LLM）；出图成功后发送失败也不删档案。
  */
 import { config } from "../config.js";
 import { logger } from "../logger.js";
@@ -48,6 +49,8 @@ export class TodayGirl {
   private readonly inFlight = new Set<number>();
   // parseQuota 的结果按原始串缓存：/重载 改了配额串才重新解析。
   private quotaCache: { raw: string; slots: QuotaSlot[] } | undefined;
+  // 配额耗尽提示去重：每个「群 × 时段」只提示一次，之后静默（键 `${groupId}:${slot.startMinute}`）。
+  private quotaWarned = new Set<string>();
 
   constructor(deps: TodayGirlDeps) {
     this.deps = deps;
@@ -106,7 +109,10 @@ export class TodayGirl {
         return;
       }
       // 惰性轮转必须在任何读写之前：跨日后的第一条消息要落到新档案文件。
+      const dayBefore = this.deps.archive.day();
       this.deps.archive.ensureDay(day);
+      // 日轮转会清零配额，耗尽提示也跟着失效。
+      if (this.deps.archive.day() !== dayBefore) this.quotaWarned.clear();
 
       const slots = this.slots();
       if (slots === undefined) return; // 已 warn（启动期已校验，这里是运行期兜底）
@@ -130,7 +136,12 @@ export class TodayGirl {
       }
       this.inFlight.add(qq);
       if (!this.deps.archive.reserveQuota(groupId, String(slot.startMinute), slot.count)) {
-        logger.info("[today-girl] 配额已用完", `群=${groupId}`, `时段=${slot.label}`, `QQ=${qq}`);
+        // 每个群每个时段只提示一次，之后静默：这是稳定的跳过，不是「每次都在尝试生图」。
+        const warnKey = `${groupId}:${slot.startMinute}`;
+        if (!this.quotaWarned.has(warnKey)) {
+          this.quotaWarned.add(warnKey);
+          logger.info("[today-girl] 配额已用完，本时段后续静默", `群=${groupId}`, `时段=${slot.label}`, `QQ=${qq}`);
+        }
         this.inFlight.delete(qq);
         return;
       }
@@ -146,7 +157,7 @@ export class TodayGirl {
     }
   }
 
-  /** 采样 → 风格 → 导演 → 出图 → 建档 → 发送。 */
+  /** 采样 → 风格 → 排队占位 → 导演 → 出图 → 建档 → 发送。 */
   private async generate(event: MessageEvent, groupId: number, qq: number, slot: QuotaSlot): Promise<void> {
     const recipe = this.pick(config.todayGirl.recipes) as TagRecipe;
     const seed = Math.floor(this.random() * 2 ** 31);
@@ -168,70 +179,74 @@ export class TodayGirl {
       return;
     }
 
-    // 无参考图 → shouldSkipDirector 恒 false，不需要调用。
-    const runDirector = this.deps.director ?? runDirectorImpl;
-    let prompt: string;
-    try {
-      prompt = await runDirector({ styleText, userPrompt: sample.zh, tags: sample.tags, negative: sample.negative });
-    } catch (error) {
-      logger.warn("[today-girl] 导演失败，回退中文直拼", `QQ=${qq}`, error);
-      prompt = buildFallbackPrompt(styleText, sample.zh, sample.tags, sample.negative);
-    }
-
+    // 先占生图队列名额，再调导演：队列满时直接跳过，不花导演 LLM 的钱。
     let ticket: number;
     try {
       ticket = this.deps.imageGen.client.reserve();
     } catch (error) {
-      // 没拿到 ticket 就不能 release（没有名额可归还）。
       logger.warn("[today-girl] 生图队列已满，跳过", `QQ=${qq}`, error);
       return;
     }
 
-    let picture: { bytes: Buffer; mime: string };
     try {
-      picture = await this.deps.imageGen.client.generate(ticket, { prompt });
-    } catch (error) {
+      // 无参考图 → shouldSkipDirector 恒 false，不需要调用。
+      const runDirector = this.deps.director ?? runDirectorImpl;
+      let prompt: string;
+      try {
+        prompt = await runDirector({ styleText, userPrompt: sample.zh, tags: sample.tags, negative: sample.negative });
+      } catch (error) {
+        logger.warn("[today-girl] 导演失败，回退中文直拼", `QQ=${qq}`, error);
+        prompt = buildFallbackPrompt(styleText, sample.zh, sample.tags, sample.negative);
+      }
+
+      let picture: { bytes: Buffer; mime: string };
+      try {
+        picture = await this.deps.imageGen.client.generate(ticket, { prompt });
+      } catch (error) {
+        logger.warn("[today-girl] 出图失败，跳过", `QQ=${qq}`, error);
+        return;
+      }
+
+      // 出图成功即建档（发送之前）：发送失败不删档案，避免同人当天重复烧配额与队列。
+      const person: ArchivedPerson = {
+        qq,
+        name: event.sender?.card || event.sender?.nickname || String(qq),
+        groupId,
+        style: styleName,
+        recipe,
+        seed,
+        tags: sample.tags,
+        zh: sample.zh,
+        prompt,
+        createdAt: this.now(),
+      };
+      this.deps.archive.record(person);
+      logger.info(
+        "[today-girl] 建档",
+        `QQ=${qq}`,
+        `群=${groupId}`,
+        `时段=${slot.label}`,
+        `风格=${styleName}`,
+        `配方=${recipe}`,
+        `seed=${seed}`,
+      );
+
+      const segments: Segment[] = [{ type: "at", data: { qq: String(qq) } }];
+      if (config.todayGirl.text.trim() !== "") {
+        segments.push(textSegment(" "), textSegment(config.todayGirl.text));
+      }
+      segments.push({ type: "image", data: { file: `base64://${picture.bytes.toString("base64")}` } });
+
+      try {
+        await this.deps.client.sendMessage({ groupId }, segments);
+        logger.info("[today-girl] 已发送", `QQ=${qq}`, `群=${groupId}`);
+      } catch (error) {
+        // 不补发文本、不删档案：只记 warn，交给运维可见。
+        logger.warn("[today-girl] 发送失败", `QQ=${qq}`, `群=${groupId}`, error);
+      }
+    } finally {
+      // 幂等：真实 client 的 generate 成功/失败也会删同一 ticket，这里兜住任何提前返回。
       this.deps.imageGen.client.release(ticket);
-      logger.warn("[today-girl] 出图失败，跳过", `QQ=${qq}`, error);
-      return;
-    }
-
-    // 出图成功即建档（发送之前）：发送失败不删档案，避免同人当天重复烧配额与队列。
-    const person: ArchivedPerson = {
-      qq,
-      name: event.sender?.card || event.sender?.nickname || String(qq),
-      groupId,
-      style: styleName,
-      recipe,
-      seed,
-      tags: sample.tags,
-      zh: sample.zh,
-      prompt,
-      createdAt: this.now(),
-    };
-    this.deps.archive.record(person);
-    logger.info(
-      "[today-girl] 建档",
-      `QQ=${qq}`,
-      `群=${groupId}`,
-      `时段=${slot.label}`,
-      `风格=${styleName}`,
-      `配方=${recipe}`,
-      `seed=${seed}`,
-    );
-
-    const segments: Segment[] = [{ type: "at", data: { qq: String(qq) } }];
-    if (config.todayGirl.text.trim() !== "") {
-      segments.push(textSegment(" "), textSegment(config.todayGirl.text));
-    }
-    segments.push({ type: "image", data: { file: `base64://${picture.bytes.toString("base64")}` } });
-
-    try {
-      await this.deps.client.sendMessage({ groupId }, segments);
-      logger.info("[today-girl] 已发送", `QQ=${qq}`, `群=${groupId}`);
-    } catch (error) {
-      // 不补发文本、不删档案：只记 warn，交给运维可见。
-      logger.warn("[today-girl] 发送失败", `QQ=${qq}`, `群=${groupId}`, error);
     }
   }
 
@@ -242,6 +257,8 @@ export class TodayGirl {
     try {
       const slots = parseQuota(raw);
       this.quotaCache = { raw, slots };
+      // 配额定义变了（/重载），旧的耗尽提示失效，按新配额重新提示。
+      this.quotaWarned.clear();
       return slots;
     } catch (error) {
       logger.warn("[today-girl] 配额解析失败，跳过", error);
