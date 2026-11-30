@@ -7,7 +7,7 @@
  * - cleanDirectorOutput：代码围栏（带/不带语言标记、无换行）、首尾成对引号（含中文引号、
  *   单边保留）、多行压单空格、空输入；
  * - buildFallbackPrompt 两段直拼；
- * - shouldSkipDirector：带参考图且当前 provider 不收图（默认 deepseek）才跳过；
+ * - shouldSkipDirector：带参考图且当前 provider 不收图才跳过（默认 deepseek 的 `deepseek-flash` 收图，不跳过）；
  * - runDirector：POST /chat/completions（model/max_tokens/stream 正确、无 temperature），
  *   端点/模型/密钥随 LLM_PROVIDER（默认 deepseek）走；返回清洗后文本；
  * - 非 2xx 抛 DirectorError（含状态码、<200 字符、不含完整响应体）；finish_reason=length
@@ -198,9 +198,9 @@ test("runDirector：传 tags 时 system 是今日女友默认提示词，不传�
   assert.equal(legacy.messages[0].content, config.gen.director.prompt);
 });
 
-test("shouldSkipDirector：跟随当前 provider 是否支持图像输入（默认 deepseek 不收图）", () => {
-  // 默认 provider 是 deepseek（supportsImages=false）：带参考图必须跳过导演。
-  assert.equal(shouldSkipDirector(true), true);
+test("shouldSkipDirector：跟随当前 provider 是否支持图像输入（默认 deepseek 默认模型收图）", () => {
+  // 默认 provider 是 deepseek，默认模型 deepseek-flash 收图：带参考图不跳过导演。
+  assert.equal(shouldSkipDirector(true), false);
   assert.equal(shouldSkipDirector(false), false);
 });
 

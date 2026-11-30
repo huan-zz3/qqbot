@@ -48,7 +48,7 @@ export type ProviderSpec = {
 
 /**
  * 已登记的 provider。只放真正要用的两个：
- * - deepseek：官方端点，只收文本、只有开/关思考；
+ * - deepseek：官方端点，默认模型 `deepseek-flash` 收图、只有开/关思考；
  * - commandcode：聚合端点，收图、思考强度可细分。
  */
 export const PROVIDERS: Record<string, ProviderSpec> = {
@@ -59,7 +59,7 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
     apiKeyEnv: "DEEPSEEK_API_KEY",
     baseUrlEnv: "DEEPSEEK_BASE_URL",
     modelEnv: "DEEPSEEK_MODEL",
-    supportsImages: false,
+    supportsImages: true,
     // DeepSeek 只有「开/关」：非 off 一律按最高档处理（词表里 deepseek 只放行 off|high）。
     reasoningParams: (level) => ({ thinking: { type: level === "off" ? "disabled" : "enabled" } }),
   },

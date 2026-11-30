@@ -3,7 +3,7 @@
  *
  * 导演与回复模型共用同一个 OpenAI 兼容 provider（端点/模型/密钥随 LLM_PROVIDER 走，
  * 见 llm/providers.ts 与 llm/chat.ts 的 completeChat），不再有独立的导演端点/密钥/模型。
- * provider 不收图时（当前 deepseek），带参考图的调用方应先经 shouldSkipDirector 跳过导演、
+ * provider 不收图时，带参考图的调用方应先经 shouldSkipDirector 跳过导演、
  * 改用 buildFallbackPrompt。全部配置在 runDirector 内现读（热生效），不做构造期快照；
  * 失败不重试，交调用方兜底。
  */

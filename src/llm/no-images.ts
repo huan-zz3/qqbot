@@ -16,7 +16,7 @@ import type { ResolvedLlm } from "./providers.js";
  */
 export function warnIfNoImages(resolved: ResolvedLlm, genEnabled: boolean): void {
   if (!genEnabled || resolved.supportsImages) return;
-  // info 而非 warn：这是既定取舍（deepseek 不收图），不是错误，每次启动都会走到。
+  // info 而非 warn：这是既定取舍（provider 不收图），不是错误，每次启动都会走到。
   logger.info(
     `[llm] ${resolved.provider.name} 不接受图像输入：带参考图的生图请求会跳过导演、改用中文直拼提示词（如需改图能力请换收图的 provider）`,
   );

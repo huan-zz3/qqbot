@@ -226,7 +226,7 @@ export function imageGenTool(deps: ImageGenToolDeps): Tool {
           reference = { bytes: ref.bytes, mime: ref.mime };
         }
       }
-      // 导演改写：带参考图且未配导演端点时跳过（回退端点不收图）；导演失败也回退中文直拼。
+      // 导演改写：带参考图且当前 provider 不收图时跳过导演；导演失败也回退中文直拼。
       let finalPrompt: string;
       if (shouldSkipDirector(reference !== undefined)) {
         logger.warn("[gen] 带参考图且当前 LLM 后端不收图，跳过导演，改用中文直拼提示词");

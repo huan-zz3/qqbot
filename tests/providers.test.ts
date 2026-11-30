@@ -29,7 +29,7 @@ test("默认 provider 是 deepseek，模型/端点/思考都取默认值", () =>
   assert.equal(resolved.model, "deepseek-flash");
   assert.equal(resolved.apiKey, "");
   assert.equal(resolved.reasoning, "off");
-  assert.equal(resolved.supportsImages, false);
+  assert.equal(resolved.supportsImages, true);
 });
 
 test("切到 commandcode：模型、端点、收图与密钥 env 都跟着换", () => {
