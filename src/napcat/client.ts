@@ -2,6 +2,7 @@
  * client.ts —— NapCat（OneBot v11）WebSocket 客户端
  * NapCat 是 WS 服务端，bot 作为客户端连接正向 WebSocket。本类负责：
  * - 连接生命周期：connect / shutdown / 断线自动重连 / ping-pong 心跳（超时 terminate）；
+ *   另可经可选 onState 回调把 open/close 转给离线告警（主动关停时不回调）；
  * - action 调用：callAction 发送 {action, params, echo}，用随机 echo 把响应匹配回调用方，
  *   超时或连接断开时 reject；
  * - 事件派发：onRaw 解析入站 JSON——带 echo 的是 action 响应，带 post_type 的是事件，
@@ -38,6 +39,9 @@ const FILE_UPLOAD_TIMEOUT_MS = 120_000;
 /** 发送目标：群聊给 groupId、私聊给 userId，两者恰有其一（用可选 undefined 构成互斥联合）。 */
 export type SendTarget = { groupId: number; userId?: undefined } | { userId: number; groupId?: undefined };
 
+/** 连接层状态变化（供离线告警使用）：open = 已连接，close = 断开（reason 为关闭码与原因）。 */
+export type NapcatState = { state: "connected" } | { state: "disconnected"; reason: string };
+
 export class NapcatClient {
   /** 登录账号 QQ 号；连接后由 get_login_info 与事件里的 self_id 填充，未知时 undefined。 */
   selfId: number | undefined;
@@ -62,8 +66,12 @@ export class NapcatClient {
   /**
    * @param onEvent 事件回调：每条入站事件（非 action 响应）都会调用；
    *   回调抛出的异常被 onRaw 捕获记录，不会中断后续消息处理。
+   * @param onState 可选：连接层状态回调（open / close）。主动关停时不回调。
    */
-  constructor(private readonly onEvent: (event: OneBotEvent) => void) {}
+  constructor(
+    private readonly onEvent: (event: OneBotEvent) => void,
+    private readonly onState?: (state: NapcatState) => void,
+  ) {}
 
   /** 发起一次连接：配上认证头、挂载各事件回调；重连由 close 回调触发 scheduleReconnect 驱动。 */
   connect(): void {
@@ -82,6 +90,8 @@ export class NapcatClient {
       // 连接就绪：开心跳，并异步补取登录信息（不阻塞事件处理）。
       this.startHeartbeat();
       void this.refreshSelfId();
+      // 主动关停期间不通知（避免正常停服被当成一次断开）。
+      if (!this.shuttingDown) this.onState?.({ state: "connected" });
     });
     // 入站数据统一入口：action 响应与事件都在 onRaw 里分流。
     ws.on("message", (data) => this.onRaw(data));
@@ -95,6 +105,8 @@ export class NapcatClient {
       this.stopHeartbeat();
       this.failPending(new Error(`WebSocket closed: ${code}`));
       this.scheduleReconnect();
+      // 连接层断开证据（离线告警）；主动关停时不通知，避免正常停服推假告警。
+      if (!this.shuttingDown) this.onState?.({ state: "disconnected", reason: `${code} ${reason.toString()}` });
     });
     ws.on("error", (error) => {
       // 只记录日志；清理与重连统一由随后的 close 回调处理。
@@ -302,6 +314,7 @@ export class NapcatClient {
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       if (Date.now() - this.lastPongAt > config.napcat.heartbeatTimeoutMs) {
         // 对端假死：terminate 强制断连，close 回调会安排重连。
+        // terminate 会触发 close 回调，断开状态只在那里通知一次，此处不重复。
         logger.warn("NapCat 心跳超时，重连");
         ws.terminate();
         return;

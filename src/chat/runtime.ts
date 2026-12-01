@@ -103,6 +103,8 @@ export type RuntimeDeps = {
   imageGen?: { client: ImageGenClient; styles: StyleBook }; // 生图后端与风格库；缺省则不挂 generate_image
   // 今日女友：当日首发言触发生图；缺少则功能停用。也用于给回复模型注入当日的「一日画像」。
   todayGirl?: Pick<TodayGirl, "handle" | "describe" | "activeIn"> | undefined;
+  // 离线告警（管理员 /警报 手动测试推送）；ALERT_ENABLED=false 时为 undefined。
+  alert?: { test: () => Promise<void> } | undefined;
 };
 
 // 管理员私聊指令 → 目标开关状态。
@@ -201,6 +203,10 @@ export class ChatRuntime {
       }
       if (command === "/重载") {
         void this.adminConfig(event.user_id, { kind: "reload" });
+        return;
+      }
+      if (command === "/警报") {
+        void this.alertTest(event.user_id);
         return;
       }
       const banCommand = parseBanCommand(command);
@@ -447,6 +453,25 @@ export class ChatRuntime {
       await this.deps.client.sendMessage({ userId }, [textSegment(reply)]);
     } catch (error) {
       logger.warn("[admin] 回复失败:", (error as Error).message);
+    }
+  }
+
+  /** 管理员 /警报：主动推一条 ntfy 测试消息，验证告警通道。失败只回复文本，不抛。 */
+  private async alertTest(userId: number): Promise<void> {
+    const alert = this.deps.alert;
+    if (!alert) {
+      // ALERT_ENABLED=false 时组件不创建；如实说明原因，不假装成功。
+      logger.info(`[admin] ${userId} /警报 -> 未启用`);
+      await this.replyAdmin(userId, "离线告警未启用（ALERT_ENABLED=false），无法测试");
+      return;
+    }
+    try {
+      await alert.test();
+      logger.info(`[admin] ${userId} /警报 -> 已发送测试推送`);
+      await this.replyAdmin(userId, "已发送测试推送，检查手机是否收到（这条不会影响离线告警状态）");
+    } catch (error) {
+      logger.warn(`[admin] ${userId} /警报 -> 推送失败: ${(error as Error).message}`);
+      await this.replyAdmin(userId, `测试推送失败：${(error as Error).message}`);
     }
   }
 

@@ -12,6 +12,8 @@ import { statSync } from "node:fs";
 
 import { ClientFileServer } from "./agent-client/file-server.js";
 import { AgentClientServer } from "./agent-client/server.js";
+import { pushNtfy } from "./alert/ntfy.js";
+import { AlertWatcher } from "./alert/watch.js";
 import { config, configBuildMeta } from "./config.js";
 import { validateConfig } from "./config-validate.js";
 import { ChatRuntime, MEDIA_WAIT_MS } from "./chat/runtime.js";
@@ -38,7 +40,7 @@ import { logger } from "./logger.js";
 import { ModerationHandoff } from "./moderation/handoff.js";
 import { Moderation } from "./moderation/moderation.js";
 import { NapcatClient } from "./napcat/client.js";
-import { isGroupIncreaseEvent, isMessageEvent } from "./napcat/types.js";
+import { isGroupIncreaseEvent, isHeartbeatEvent, isMessageEvent } from "./napcat/types.js";
 import { OpenCodeAgent } from "./opencode/agent.js";
 import { parseDirs, type DirEntry } from "./opencode/dirs.js";
 import { installProxy } from "./proxy.js";
@@ -216,6 +218,20 @@ async function main(): Promise<void> {
   const power = new PowerSwitch(config.bot.stateFile);
   await power.load();
 
+  // 离线告警：NapCat 不可用时推 ntfy。ALERT_ENABLED 是启动期开关（关闭时整条链不创建）。
+  // 推送失败只记日志（watch.ts 内部处理），不影响 bot 运行。
+  const alerts = config.alert.enabled
+    ? new AlertWatcher((input) =>
+        pushNtfy({
+          url: config.alert.ntfyUrl,
+          topic: config.alert.ntfyTopic,
+          token: config.alert.ntfyToken || undefined,
+          timeoutMs: config.alert.timeoutMs,
+          ...input,
+        }),
+      )
+    : undefined;
+
   // runtime/moderation 先声明再赋值：构造 client 时的事件回调闭包会引用它们。
   let runtime: ChatRuntime | undefined;
   let moderation: Moderation | undefined;
@@ -224,24 +240,36 @@ async function main(): Promise<void> {
   // 群管理命中后跳过 AI 回复的共享信号；未启用群管理、关了开关或没有 decider 时为 undefined。
   const handoff =
     decider && config.moderation.enabled && config.moderation.skipReply ? new ModerationHandoff() : undefined;
-  const client = new NapcatClient((event) => {
-    // 消息事件进聊天与群管理流程；入群通知交给入群欢迎；其余事件（心跳/生命周期等）忽略。
-    if (isMessageEvent(event)) {
-      // 封禁早于管理员判定：被封禁者（管理员除外）的消息不进历史/decider/记忆/群管理。
-      if (config.bot.bannedUsers.has(event.user_id) && !config.bot.adminUsers.has(event.user_id)) {
-        logger.debug(`[ban] 忽略封禁用户消息 ${event.user_id}（${event.message_type}）`);
+  const client = new NapcatClient(
+    (event) => {
+      // 心跳：只用于离线告警（L2），不再往下分发。
+      if (isHeartbeatEvent(event)) {
+        alerts?.noteHeartbeat(event);
         return;
       }
-      // 同一条消息既进聊天流程也进群管理流程；群管理命中会通过 handoff 让聊天跳过该批回复。
-      runtime?.handle(event);
-      moderation?.handle(event);
-      return;
-    }
-    if (isGroupIncreaseEvent(event)) {
-      if (config.bot.bannedUsers.has(event.user_id)) return;
-      welcome?.handle(event);
-    }
-  });
+      // 消息事件进聊天与群管理流程；入群通知交给入群欢迎；其余事件（生命周期等）忽略。
+      if (isMessageEvent(event)) {
+        // 封禁早于管理员判定：被封禁者（管理员除外）的消息不进历史/decider/记忆/群管理。
+        if (config.bot.bannedUsers.has(event.user_id) && !config.bot.adminUsers.has(event.user_id)) {
+          logger.debug(`[ban] 忽略封禁用户消息 ${event.user_id}（${event.message_type}）`);
+          return;
+        }
+        // 同一条消息既进聊天流程也进群管理流程；群管理命中会通过 handoff 让聊天跳过该批回复。
+        runtime?.handle(event);
+        moderation?.handle(event);
+        return;
+      }
+      if (isGroupIncreaseEvent(event)) {
+        if (config.bot.bannedUsers.has(event.user_id)) return;
+        welcome?.handle(event);
+      }
+    },
+    // 连接层状态：open → 恢复证据，close → 断开证据（主动关停时 client 不回调）。
+    (state) => {
+      if (state.state === "connected") alerts?.connected();
+      else alerts?.disconnected();
+    },
+  );
   // 压缩包物料化：下载后端（FileStore）与解压驱动；FILES_ENABLED / FILES_MATERIALIZE 都开才创建。
   // 与 OPENCODE_ENABLED 解耦：即使没开 opencode，也按物料化开关独立决定是否下载解压。
   const callAction: CallAction = (action, params) => client.callAction(action, params);
@@ -372,6 +400,8 @@ async function main(): Promise<void> {
     handoff,
     imageGen,
     todayGirl,
+    // 离线告警（管理员 /警报 手动测试推送）；ALERT_ENABLED=false 时 alerts 为 undefined。
+    alert: alerts,
   });
   // 旁路图（今日女友）发成功后写进会话历史，供后续 generate_image 当参考图。
   if (runtime) todayGirl?.setSink(runtime);
@@ -503,15 +533,31 @@ async function main(): Promise<void> {
   const welcomeImage = config.welcome.image.enabled
     ? `on(${config.welcome.image.style || "default"}, min=${config.welcome.image.minIntervalMs})`
     : "off";
+  // 离线告警状态：只报 url 的 host 与重复间隔，绝不打印 topic / token（topic 即密码）。
+  const alertHost = (() => {
+    if (!config.alert.enabled) return "off";
+    try {
+      return new URL(config.alert.ntfyUrl).host;
+    } catch {
+      // 校验已挡非法 URL；这里只为不抛错，原样回显配置的地址。
+      return config.alert.ntfyUrl;
+    }
+  })();
+  const alert = config.alert.enabled
+    ? `on(${alertHost}, repeat=${config.alert.repeatMs > 0 ? `${config.alert.repeatMs}ms` : "off"})`
+    : "off";
   logger.info(
-    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} llm=${describeLlm(resolveLlm(process.env))} send_interval=${config.napcat.sendIntervalMs}+${config.napcat.sendJitterMs} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} force_reply=${forceReply} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} welcome_image=${welcomeImage} today_girl=${todayGirlLog} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} power=${power.on ? "on" : "off"}`,
+    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} llm=${describeLlm(resolveLlm(process.env))} send_interval=${config.napcat.sendIntervalMs}+${config.napcat.sendJitterMs} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} force_reply=${forceReply} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} welcome_image=${welcomeImage} today_girl=${todayGirlLog} alert=${alert} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} power=${power.on ? "on" : "off"}`,
   );
 
+  alerts?.start();
   client.connect();
 
   // 优雅退出：先把表情包与记忆落盘（失败也继续），再断开连接退出。
   const shutdown = async () => {
     logger.info("退出中…");
+    // 排在任何 await 之前：只清定时器、不告警（正常停服的 close 回调不应推假告警）。
+    alerts?.dispose();
     opencode?.dispose();
     await clientFiles?.dispose();
     await agentClient?.dispose();

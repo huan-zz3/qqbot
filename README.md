@@ -516,6 +516,44 @@ TODAY_GIRL_QUOTA=08:00-12:00:2,12:00-18:00:3,18:00-23:00:2
 - 每条命令有重叠守卫：上一次仍在执行时本次跳过并记日志，避免长命令堆叠。
 - `EXEC_ENABLED=true` 时，任务数为 0、任一条成对变量缺一、或 cron 表达式非法，都会在**启动时报错退出**，避免静默不执行。
 
+## 离线告警（可选）
+
+NapCat 后端（WS 服务端）掉线时，通过 [ntfy](https://ntfy.sh) 推一条手机通知。这条链路**独立于 NapCat**（直接 HTTP 出口），所以 NapCat 挂了也发得出去。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `ALERT_ENABLED` | false | 总开关；关闭时整条链不创建 |
+| `ALERT_NTFY_URL` | `https://ntfy.sh` | 换自建只改这里 |
+| `ALERT_NTFY_TOPIC` | 空 | 主题名，启用时必填。**主题名即密码** |
+| `ALERT_NTFY_TOKEN` | 空 | 自建开了 auth 时填 |
+| `ALERT_REPEAT_MS` | 1800000 | 持续离线时的重复推送间隔；`0` = 只在断开与恢复各发一条 |
+| `ALERT_TIMEOUT_MS` | 10000 | 单次推送超时 |
+
+说明：
+
+- **监控两路信号，共用一个状态机**：① WS 断开 / ping-pong 心跳超时（连接层）；② NapCat 每 30s 推的 `meta_event/heartbeat` 里 `status.online === false`（应用层，能抓到「WS 还连着但 QQ 掉登录」的静默离线）。
+- **L2 严格单边**：只有 `online === true` 才算恢复、`=== false` 才算断开；字段缺失就当没表态（不接受不确定的恢复证据）。
+- **告警静默期复用 `NAPCAT_HEARTBEAT_TIMEOUT_MS`**（默认 30s），不另设键。调大它会让 WS 假死判定**和**告警延迟同向变慢。
+- 恢复通知带断开时长，且**只在真的告过警之后**才发——抖动没到阈值就恢复时保持安静。
+- 进程启动时 NapCat 就是挂的，也会在静默期后告警（构造时即视为未连上）。
+- **不受 `/启动` `/停止` 约束**（与定时执行命令同类：系统级任务）。
+- `ALERT_ENABLED` 需重启生效（组件在启动期创建）；其余 `ALERT_*` 热生效。
+- 推送失败不重试、不降级，只记日志：间隔 `ALERT_REPEAT_MS` 再试，**连续 3 次失败升级为 error 级**。告警通道坏了不会杀死 bot。
+- **`alert=` 启动日志只报 url 的 host 与重复间隔，绝不打印 topic / token；topic 校验失败的错误信息同样不回显值**。
+- 若首次 WS 连接后 60s 内一条 heartbeat 都没收到，会 warn 一次：说明 L2 退化为只监控连接层（NapCat 侧 `heartInterval <= 0` 或未建立事件连接）。首个心跳到达时会 info 一次并带上它自报的 `interval`，可据此发现「NapCat 配了很大的心跳间隔导致告警延迟被它主导」。
+- **管理员私聊发 `/警报` 可手动触发一条测试推送**（标题「NapCat 告警测试」，priority 5 与真实离线告警一致，因此手机上会真的弹窗）。正文带诊断信息：ntfy 服务器 host、自动告警是否启用、静默期与重复间隔；**绝不含 topic / token**。它不碰状态机、也不计入离线告警的连续失败计数，结果以私聊文本回复（成功 / 失败原因）。`ALERT_ENABLED=false` 时不可用（回复「离线告警未启用」，不推送）；不受 `/启动` `/停止` 约束，也不受 `ALERT_REPEAT_MS` 冷却限制。
+
+### 手机端要真正弹窗
+
+1. 装 ntfy App（Android：Google Play / F-Droid；iOS：App Store），**订阅与服务端同一主题**。
+2. 只有 **priority ≥ 4** 的通知才会 pop-over 弹窗；本项目的离线告警固定 5、恢复固定 3。
+3. 自建服务器走 App 的长连接（不是 FCM），需在 App 里开启 **Instant delivery**（会有一条常驻通知），否则安卓省电策略会把消息延迟几十分钟。F-Droid 版本默认常开。
+4. 公共 `ntfy.sh` 上任何人知道主题名都能收发，主题名请用随机串。
+
+### 覆盖不到的情况
+
+告警逻辑跑在 bot 进程内，所以**进程崩了或服务器断电时它自己也发不出来**。这类故障需外部探活（systemd 的 `OnFailure`，或用 Uptime Kuma 定时 POST 到 ntfy 主题做心跳）。
+
 ## 项目结构
 
 ```text
@@ -527,7 +565,10 @@ src/
 ├── config-reload.ts      /重载：重建 + 校验 + 原地应用 + 需重启清单
 ├── proxy.ts              网络代理（PROXY_URL）
 ├── prompt-dump.ts        调试：把送给 decider / 回复模型的请求体落盘（PROMPT_DUMP_DIR）
-├── napcat/               WS 客户端、OneBot 类型、消息段渲染、QQ 表情表
+├── napcat/               WS 客户端、OneBot 类型（含 heartbeat）、消息段渲染、QQ 表情表
+├── alert/
+│   ├── watch.ts          离线告警状态机与驱动（L1 连接层 + L2 心跳在线态，共用一个阈值）
+│   └── ntfy.ts           ntfy 推送：拼请求 + 发送（失败只抛错，不重试不降级）
 ├── schedule/
 │   └── scheduler.ts      定时群发：按 cron 向指定群发固定文本（含共用的 createCronJob / 时区）
 ├── exec/

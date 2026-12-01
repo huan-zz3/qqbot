@@ -1,11 +1,13 @@
 /**
  * types.ts —— OneBot v11 协议类型定义（本项目用到的子集）
  * 覆盖：消息段 Segment、消息发送者 Sender、消息事件 MessageEvent、
- * 任意事件 OneBotEvent、action 调用响应 ActionResponse，以及消息事件类型守卫。
+ * 入群通知 GroupIncreaseEvent、心跳 HeartbeatEvent、任意事件 OneBotEvent、
+ * action 调用响应 ActionResponse，以及对应的类型守卫。
  *
  * 约定：字段按 OneBot v11 规范声明；Segment.data 保持 Record<string, unknown>——
  * 不同段类型的字段不同，具体取值由使用处按需解析（见 message.ts）。
- * 本文件是纯类型模块（仅 isMessageEvent 含运行时逻辑），不依赖其它模块。
+ * 本文件除几个类型守卫外不含运行时逻辑，不依赖其它模块。
+ * 其余事件（生命周期 meta_event、其它 notice 等）都只保证 post_type，落在 OneBotEvent 的宽松分支。
  */
 
 /** 单条消息段：OneBot 的「数组格式」消息由多个段按顺序拼接而成。 */
@@ -83,8 +85,22 @@ export type GroupIncreaseEvent = {
 };
 
 /**
+ * NapCat 的 meta_event/heartbeat：status.online 取自 core.selfInfo.online（`?? true` 兜底）。
+ * NapCat 默认每 30s 推一次；interval 是事件自报的心跳间隔（毫秒），用于核对 L2 的时效。
+ */
+export type HeartbeatEvent = {
+  post_type: "meta_event";
+  meta_event_type: "heartbeat";
+  self_id: number;
+  interval?: number;
+  status?: { online?: boolean; good?: boolean };
+  [key: string]: unknown;
+};
+
+/**
  * 任意 OneBot 事件：除消息事件外的所有事件（meta_event 生命周期/心跳、notice 等）
- * 只保证 post_type，其余字段保持宽松；上层用 isMessageEvent / isGroupIncreaseEvent 筛出所需事件。
+ * 只保证 post_type，其余字段保持宽松；上层用 isMessageEvent / isGroupIncreaseEvent /
+ * isHeartbeatEvent 筛出所需事件。
  */
 export type OneBotEvent =
   | MessageEvent
@@ -141,4 +157,12 @@ export function isGroupIncreaseEvent(event: OneBotEvent): event is GroupIncrease
     typeof event.group_id === "number" &&
     typeof event.user_id === "number"
   );
+}
+
+/**
+ * 类型守卫：从任意事件中筛出心跳（供 index.ts 转交离线告警）。
+ * 只判两个类型字段；status.online 的缺失由消费方按「不表态」处理（不猜 up/down）。
+ */
+export function isHeartbeatEvent(event: OneBotEvent): event is HeartbeatEvent {
+  return event.post_type === "meta_event" && event.meta_event_type === "heartbeat";
 }

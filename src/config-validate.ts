@@ -328,6 +328,33 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
   if (!(cfg.napcat.sendIntervalMs >= 0)) errors.push(`NAPCAT_SEND_INTERVAL_MS 不能为负数（当前 ${cfg.napcat.sendIntervalMs}）`);
   if (!(cfg.napcat.sendJitterMs >= 0)) errors.push(`NAPCAT_SEND_JITTER_MS 不能为负数（当前 ${cfg.napcat.sendJitterMs}）`);
 
+  // 离线告警：只在启用时校验。topic/token 是秘密，校验失败只描述错误、绝不回显值
+  // （本仓库会把这些文案打进日志与 /重载 回复）。url 不是秘密，可以回显。
+  if (cfg.alert.enabled) {
+    let parsedUrl: URL | undefined;
+    try {
+      parsedUrl = new URL(cfg.alert.ntfyUrl);
+    } catch {
+      parsedUrl = undefined;
+    }
+    if (!parsedUrl || (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:")) {
+      errors.push(`ALERT_NTFY_URL 必须是 http(s) URL（当前 ${cfg.alert.ntfyUrl}）`);
+    }
+    if (!cfg.alert.ntfyTopic) {
+      errors.push("ALERT_ENABLED=true 但缺少 ALERT_NTFY_TOPIC（ntfy 主题名即密码，不能留空）");
+    }
+    // 0 = 只在断开与恢复各一条；其他值必须 >= 1 分钟，否则持续离线会变成每秒一条推送 + 一行失败日志。
+    if (cfg.alert.repeatMs !== 0 && !(cfg.alert.repeatMs >= 60000)) {
+      errors.push(
+        `ALERT_REPEAT_MS 必须为 0（只在断开与恢复各发一条）或至少 60000（1 分钟）（当前 ${cfg.alert.repeatMs}）`,
+      );
+    }
+    const positives: [string, number][] = [["ALERT_TIMEOUT_MS", cfg.alert.timeoutMs]];
+    for (const [name, value] of positives) {
+      if (!(value > 0)) errors.push(`${name} 必须为正数（当前 ${value}）`);
+    }
+  }
+
   // 会话历史：maxAgeMs 0 表示关闭按时间裁剪；上下文窗口不能超过保留环（否则会被静默裁掉）。
   // maxMessages 必须 >= 1：runtime 判断「最后一条非 shadow 记录」依赖 recent(maxMessages) 覆盖全部保留记录。
   if (!Number.isInteger(cfg.history.maxMessages) || cfg.history.maxMessages < 1) {

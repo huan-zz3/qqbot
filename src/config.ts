@@ -269,6 +269,23 @@ export function buildConfig() {
       // 叠加在基础间隔之上的随机抖动上界（毫秒），实际间隔 = 基础 + 0~该值；0 表示关闭抖动。
       sendJitterMs: num("NAPCAT_SEND_JITTER_MS", 400),
     },
+    // 离线告警：NapCat 不可用时推送到 ntfy（手机 App 弹窗）。独立 HTTP 出口、不经过 NapCat，
+    // 所以 NapCat 挂了也发得出去。ALERT_ENABLED 是启动期开关（组件实例启动期创建，需重启）；
+    // 其余键调用时现读，热生效。
+    // 告警静默期复用 NAPCAT_HEARTBEAT_TIMEOUT_MS（同一阈值同时是 WS pong 超时），不另设键。
+    alert: {
+      enabled: bool("ALERT_ENABLED", false),
+      // ntfy 服务地址；换自建只改这里。
+      ntfyUrl: str("ALERT_NTFY_URL", "https://ntfy.sh"),
+      // 主题名即密码：用随机串，日志永不打印，校验错误也不回显值。
+      ntfyTopic: str("ALERT_NTFY_TOPIC"),
+      // 自建服务开了 auth 时的访问令牌；日志同样永不打印。
+      ntfyToken: str("ALERT_NTFY_TOKEN"),
+      // 持续离线时的重复推送间隔（毫秒）；0 表示只在断开与恢复时各发一条。
+      repeatMs: num("ALERT_REPEAT_MS", 1800000),
+      // 单次推送超时（毫秒）；失败只记日志，不重试。
+      timeoutMs: num("ALERT_TIMEOUT_MS", 10000),
+    },
     // 机器人身份、白名单与状态文件。
     bot: {
       name: str("BOT_NAME", "小猫"),
