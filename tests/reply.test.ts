@@ -321,7 +321,7 @@ test("static prefix stays stable when only now or memories change", () => {
 // 无条件出现，措辞固定（挪回中段、或在它之后再加段落都会失败）。
 test("system prompt ends with the send-mechanism statement", () => {
   const mechanism =
-    "发送机制：调用 send_reply 时，正文与表情包都取自它的参数；最终没有调用它时，系统只能按纯文本兜底发出正文（不带表情包）。";
+    "发送机制：调用 send_reply 时，正文与表情包都取自它的参数；最终没有调用它时，系统只能按纯文本兜底发出正文，应避免这种情况（不带表情包）。";
   const base = {
     scope: "group" as const,
     sessionLabel: "测试群",
@@ -356,7 +356,7 @@ test("system prompt ends with the send-mechanism statement", () => {
 // 强制生图轮的形态：extraInstructions 非空、只挂 generate_image 时，机制句仍必须是最后一段。
 test("system prompt keeps the mechanism last on a forced image round", () => {
   const mechanism =
-    "发送机制：调用 send_reply 时，正文与表情包都取自它的参数；最终没有调用它时，系统只能按纯文本兜底发出正文（不带表情包）。";
+    "发送机制：调用 send_reply 时，正文与表情包都取自它的参数；最终没有调用它时，系统只能按纯文本兜底发出正文，应避免这种情况（不带表情包）。";
   const ctx = {
     scope: "group" as const,
     sessionLabel: "测试群",
