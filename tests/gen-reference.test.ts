@@ -253,7 +253,7 @@ test("queue-full message passes through as a failure text", async () => {
   const { deps } = makeDeps({ reserveError: new QueueFullError(2) });
   const tool = imageGenTool(deps);
   const out = await tool.handler({ prompt: "画个猫", style: "watercolor" });
-  assert.match(out, /^生图失败：生图队列已满（前面还有 2 张在画）/);
+  assert.match(out, /^生图失败：（前面还有 2 张在画）/);
 });
 
 // 队列满后回滚占位：reserve 第一次抛 QueueFullError、第二次成功，第二次调用不会被
@@ -266,7 +266,7 @@ test("queue full rolls back the claim so a retry can generate", async () => {
   });
   const tool = imageGenTool(deps);
   const full = await tool.handler({ prompt: "画个猫", style: "watercolor", reference: 1 });
-  assert.match(full, /^生图失败：生图队列已满（前面还有 3 张在画）/);
+  assert.match(full, /^生图失败：（前面还有 3 张在画）/);
   const ok = await tool.handler({ prompt: "画个猫", style: "watercolor", reference: 1 });
   assert.match(ok, /^图片已生成/);
   assert.equal(log.generated.length, 1);

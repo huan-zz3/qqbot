@@ -3,9 +3,10 @@
  *
  * 无构造参数；全部配置在方法内从 config.gen 现读（除 GEN_ENABLED 的工具挂载发生在
  * 启动期，其余 GEN_* 均热生效）。全局排队：reserve() 同步占位（超过 queueMax 抛
- * QueueFullError），generate() 沿 tail 链 FIFO 串行——排队等待不计入超时，只有
- * 真正发出的那次 fetch 才被 GEN_TIMEOUT_MS 包住。无论成败 finally 都会释放名额，
- * 与显式 release() 幂等。
+ * QueueFullError），generate() 争抢 concurrency 个执行槽位（FIFO，超出的等待）——
+ * 排队等待不计入超时，只有真正发出的那次 fetch 才被 GEN_TIMEOUT_MS 包住。
+ * GEN_CONCURRENCY 热生效：每次 acquire 现读，只影响新派发、不中断在途任务。
+ * 无论成败 finally 都会释放名额与槽位，与显式 release() 幂等。
  *
  * 请求约定：有参考图走 multipart /images/edits（image/prompt/n/size/output_format，
  * 绝不发 image[]、mask、response_format）；无参考图走 JSON /images/generations；
@@ -25,10 +26,10 @@ export type ImageInput = { prompt: string; reference?: { bytes: Buffer; mime: st
 /** 生图结果：图片字节与识别出的 MIME。 */
 export type GeneratedImage = { bytes: Buffer; mime: string };
 
-/** 生图队列已满：queued 为当前还在排队的数量。 */
+/** 生图队列已满：queued 为当前在途任务数（含正在导演改写、尚未出图完成的）；「在画」是面向用户的说法。 */
 export class QueueFullError extends Error {
   constructor(readonly queued: number) {
-    super(`生图队列已满（前面还有 ${queued} 张在画）`);
+    super(`（前面还有 ${queued} 张在画）`);
     this.name = "QueueFullError";
   }
 }
@@ -97,15 +98,17 @@ export class ImageGenClient {
   // 已 reserve、尚未完成的 ticket；queued 即其大小。
   private readonly active = new Set<number>();
   private nextTicket = 1;
-  // 串行执行链：链上 promise 永不 reject（错误在各自 generate 内消化），FIFO 顺序天然保持。
-  private tail: Promise<void> = Promise.resolve();
+  // 并发槽位：running 是「已授权占用槽位」的数量（被唤醒的 waiter 在续跑前就已计入），
+  // 不等于正在发 fetch 的数量。acquire 永不 reject，故 generate 里它必须留在 try 外。
+  private running = 0;
+  private readonly waiters: Array<() => void> = [];
 
   /** 已 reserve、尚未完成的数量。 */
   get queued(): number {
     return this.active.size;
   }
 
-  /** 同步占位并返回自增 ticket；queueMax 满了抛 QueueFullError（携带当前排队数）。 */
+  /** 同步占位并返回自增 ticket；在途任务总上限（含正在画的）queueMax 满了抛 QueueFullError（携带当前在途数）。 */
   reserve(): number {
     if (this.active.size >= config.gen.queueMax) throw new QueueFullError(this.active.size);
     const ticket = this.nextTicket++;
@@ -119,13 +122,31 @@ export class ImageGenClient {
     this.active.delete(ticket);
   }
 
+  /** 争一个执行槽位：满了进 FIFO 等待。契约：永不 reject（executor 只做 push），
+   *  因此 generate 里必须把它放在 try 之外，否则 finally 会误减 running。 */
+  private acquire(): Promise<void> {
+    // 每次现读：GEN_CONCURRENCY 热生效，只影响新派发，不中断在途。
+    if (this.running < config.gen.concurrency) {
+      this.running++;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => this.waiters.push(resolve));
+  }
+
+  /** 归还槽位：热缩容时 running 可能高于新上限，只递减不派发，等在途任务自然收敛。
+   *  不变式：running === 0 时 waiters 必为空。 */
+  private releaseSlot(): void {
+    this.running--;
+    while (this.waiters.length > 0 && this.running < config.gen.concurrency) {
+      this.waiters.shift()!(); // resolve 内建函数不抛；随后立即自增，无第三者插队
+      this.running++;
+    }
+  }
+
   /**
-   * 该 ticket 前面还有几张（用于通知文案的排队位次）：已 reserve、尚未完成且 ticket 号
-   * 小于它的数量。0 表示它按 reserve 顺序是下一个；ticket 不在队列里也返回它前面的数量。
-   * 按 ticket 号（即 reserve 顺序）近似 tail 链位置：链的真实顺序是 generate 调用顺序，
-   * 调用方在 reserve 与 generate 之间有 await（通知/参考图下载），跨会话并发时两者可能
-   * 短暂不一致，最多使位次文案偏差一位；同一工具实例内 claimed 去重保证不会并发两张，
-   * 不影响出图本身的串行。
+   * 该 ticket 前面还有几张（用于通知文案的排队位次）：active 里 ticket 号更小的个数，含仍在
+   * 导演阶段的。因此数值 ≥ 真正在发 fetch 的张数，与「前面还有 N 张在处理中」的文案一致；
+   * ticket 不在队列里也返回它前面的数量。
    */
   ahead(ticket: number): number {
     let count = 0;
@@ -134,20 +155,16 @@ export class ImageGenClient {
   }
 
   /**
-   * 生图：排在 tail 链末尾，等前一张画完才发请求（排队等待不计入超时）。
-   * 无论成败都在 finally 释放 ticket；先前已显式 release 过的，这里是无副作用的重复。
+   * 生图：先争一个执行槽位（排队等待不计入超时），再发请求。
+   * 无论成败都在 finally 释放 ticket 与槽位；先前已显式 release 过的，这里是无副作用的重复。
    */
   async generate(ticket: number, input: ImageInput): Promise<GeneratedImage> {
-    const previous = this.tail;
-    // 先占住链尾再等待：并发调用时排队顺序即调用顺序。
-    let unlockNext: () => void = () => {};
-    this.tail = new Promise<void>((resolve) => (unlockNext = resolve));
+    await this.acquire(); // 永不 reject（契约见 acquire 注释）
     try {
-      await previous;
       return await this.requestImage(ticket, input);
     } finally {
       this.active.delete(ticket);
-      unlockNext();
+      this.releaseSlot();
     }
   }
 

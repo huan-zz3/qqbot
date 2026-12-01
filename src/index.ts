@@ -307,7 +307,7 @@ async function main(): Promise<void> {
       }
       imageGen = { client: new ImageGenClient(), styles };
       logger.info(
-        `gen=on(size=${config.gen.size}, styles=${styles.names().length}, director=${resolveLlm(process.env).model}, format=${config.gen.outputFormat}, compression=${config.gen.outputCompression})`,
+        `gen=on(size=${config.gen.size}, styles=${styles.names().length}, director=${resolveLlm(process.env).model}, format=${config.gen.outputFormat}, compression=${config.gen.outputCompression}, concurrency=${config.gen.concurrency}, queueMax=${config.gen.queueMax})`,
       );
       // PNG 编码不读 output_compression：体积不会因该参数变小。
       if (config.gen.outputFormat === "png") {

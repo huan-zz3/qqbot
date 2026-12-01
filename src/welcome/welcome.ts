@@ -184,21 +184,7 @@ export class Welcome {
       return;
     }
 
-    // 导演改写：带参考图，未配导演端点时跳过；导演失败回退中文直拼。
-    let finalPrompt: string;
-    if (shouldSkipDirector(true)) {
-      finalPrompt = buildFallbackPrompt(styleText, prompt);
-    } else {
-      try {
-        const run = this.deps.director ?? runDirector;
-        finalPrompt = await run({ styleText, userPrompt: prompt, reference: avatar });
-      } catch (error) {
-        logger.warn(`[welcome] 群 ${groupId} 导演改写失败，改用中文直拼提示词：${(error as Error).message}`);
-        finalPrompt = buildFallbackPrompt(styleText, prompt);
-      }
-    }
-
-    // 出图：先占位（队列满直接放弃）；generate 内部 finally 会释放，失败这里再幂等 release。
+    // 先占名额再调导演：队列满直接放弃，不花导演 LLM 的钱；名额覆盖整段任务，finally 统一释放。
     let ticket: number;
     try {
       ticket = gen.client.reserve();
@@ -206,52 +192,72 @@ export class Welcome {
       logger.warn(`[welcome] 群 ${groupId} 欢迎图入队失败，跳过：${(error as Error).message}`);
       return;
     }
-    let picture: ImagePayload;
-    try {
-      picture = await gen.client.generate(ticket, { prompt: finalPrompt, reference: avatar });
-    } catch (error) {
-      gen.client.release(ticket);
-      logger.warn(`[welcome] 群 ${groupId} 欢迎图生成失败，跳过：${(error as Error).message}`);
-      return;
-    }
 
-    // 发送：与原生 @ + 配文合并成一条消息；失败只 warn，不补文本、不写历史。
-    // 配文 trim 后为空则只发 @ + 图（仍带 @，不拼空格段）；非空时发送原始值（保留首尾空白）。
-    const caption = image.text.trim();
-    const segments: Segment[] = [{ type: "at", data: { qq: String(event.user_id) } }];
-    if (caption) segments.push(textSegment(" "), textSegment(image.text));
-    segments.push({ type: "image", data: { file: `base64://${picture.bytes.toString("base64")}` } });
-    let messageId: number | undefined;
-    let sent = false;
     try {
-      messageId = await this.deps.client.sendMessage({ groupId }, segments);
-      sent = true;
-      logger.info(
-        `[welcome] 群 ${groupId} 已给新成员 ${event.user_id} 发送欢迎图（风格 ${styleName}，${caption ? "带配文" : "无配文"}）`,
-      );
-    } catch (error) {
-      logger.warn(`[welcome] 群 ${groupId} 欢迎图发送失败（${caption ? "带配文" : "无配文"}）: ${(error as Error).message}`);
-    }
+      // 导演改写：带参考图，未配导演端点时跳过；导演失败回退中文直拼。
+      let finalPrompt: string;
+      if (shouldSkipDirector(true)) {
+        finalPrompt = buildFallbackPrompt(styleText, prompt);
+      } else {
+        try {
+          const run = this.deps.director ?? runDirector;
+          finalPrompt = await run({ styleText, userPrompt: prompt, reference: avatar });
+        } catch (error) {
+          logger.warn(`[welcome] 群 ${groupId} 导演改写失败，改用中文直拼提示词：${(error as Error).message}`);
+          finalPrompt = buildFallbackPrompt(styleText, prompt);
+        }
+      }
 
-    // 投图独立于发送：图已发出，写参考图失败绝不能记成「发送失败」，也不能让异常冒泡。
-    if (sent) {
+      // 出图：失败只 warn 并跳过（名额由 finally 统一释放）。
+      let picture: ImagePayload;
       try {
-        this.deps.sink?.addShadowImage(
-          { groupId },
-          {
-            bytes: picture.bytes,
-            mime: picture.mime,
-            note: `欢迎 ${name} 入群的配图`,
-            prompt: finalPrompt,
-            style: styleName,
-            messageId: typeof messageId === "number" ? messageId : undefined,
-          },
+        picture = await gen.client.generate(ticket, { prompt: finalPrompt, reference: avatar });
+      } catch (error) {
+        logger.warn(`[welcome] 群 ${groupId} 欢迎图生成失败，跳过：${(error as Error).message}`);
+        return;
+      }
+
+      // 发送：与原生 @ + 配文合并成一条消息；失败只 warn，不补文本、不写历史。
+      // 配文 trim 后为空则只发 @ + 图（仍带 @，不拼空格段）；非空时发送原始值（保留首尾空白）。
+      const caption = image.text.trim();
+      const segments: Segment[] = [{ type: "at", data: { qq: String(event.user_id) } }];
+      if (caption) segments.push(textSegment(" "), textSegment(image.text));
+      segments.push({ type: "image", data: { file: `base64://${picture.bytes.toString("base64")}` } });
+      let messageId: number | undefined;
+      let sent = false;
+      try {
+        messageId = await this.deps.client.sendMessage({ groupId }, segments);
+        sent = true;
+        logger.info(
+          `[welcome] 群 ${groupId} 已给新成员 ${event.user_id} 发送欢迎图（风格 ${styleName}，${caption ? "带配文" : "无配文"}）`,
         );
       } catch (error) {
-        logger.warn(
-          `[welcome] 群 ${groupId} 欢迎图投图失败（图已发送，未写入参考图，${caption ? "带配文" : "无配文"}）: ${(error as Error).message}`,
-        );
+        logger.warn(`[welcome] 群 ${groupId} 欢迎图发送失败（${caption ? "带配文" : "无配文"}）: ${(error as Error).message}`);
       }
+
+      // 投图独立于发送：图已发出，写参考图失败绝不能记成「发送失败」，也不能让异常冒泡。
+      if (sent) {
+        try {
+          this.deps.sink?.addShadowImage(
+            { groupId },
+            {
+              bytes: picture.bytes,
+              mime: picture.mime,
+              note: `欢迎 ${name} 入群的配图`,
+              prompt: finalPrompt,
+              style: styleName,
+              messageId: typeof messageId === "number" ? messageId : undefined,
+            },
+          );
+        } catch (error) {
+          logger.warn(
+            `[welcome] 群 ${groupId} 欢迎图投图失败（图已发送，未写入参考图，${caption ? "带配文" : "无配文"}）: ${(error as Error).message}`,
+          );
+        }
+      }
+    } finally {
+      // 名额覆盖整段任务，finally 统一释放（generate 成功/失败也会删同一 ticket，幂等）。
+      gen.client.release(ticket);
     }
   }
 }

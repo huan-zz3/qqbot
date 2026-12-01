@@ -194,7 +194,7 @@ export function imageGenTool(deps: ImageGenToolDeps): Tool {
       // 同轮去重：第一处 await 之前置位；已占位直接忽略后续调用。
       if (claimed) return "本轮已有一张图片在生成，忽略本次调用。";
       claimed = true;
-      // 全局排队：满了直接失败（文案自带排队数，透出即可）；名额没占上要回滚同轮占位，
+      // 全局并发槽位：满了直接失败（文案自带排队数，透出即可）；名额没占上要回滚同轮占位，
       // 免得后续合法调用被「本轮已有一张」误导而实际一张都没画。
       let ticket: number;
       try {

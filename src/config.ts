@@ -572,8 +572,11 @@ export function buildConfig() {
       defaultStyle: str("GEN_DEFAULT_STYLE"),
       // 出图进度单条通知的截断上限（字符）。
       noteMaxChars: num("GEN_NOTE_MAX_CHARS", 200),
-      // 全局同时排队（已 reserve 未完成）的生图上限，满了直接报「队列已满」。
+      // 在途任务总上限（已 reserve 未完成，含正在画的），满了直接报队列已满。
       queueMax: num("GEN_QUEUE_MAX", 3),
+      // 同时并行的生图任务数（含导演阶段）；默认 1 = 与旧的串行行为一致。热生效，
+      // 缩小只影响新派发、不打断在途。必须 ≤ GEN_QUEUE_MAX（否则并发永远填不满）。
+      concurrency: num("GEN_CONCURRENCY", 1),
       // 生图开始时先发的一条提示文本；留空则不发。
       notice: str("GEN_NOTICE_TEXT"),
       // 出图后发送图片失败的兜底文本。

@@ -11,7 +11,8 @@
  *   代理、改走 undici 8 的 fetch；edits 的 multipart 必须用同源 UndiciFormData 构建，
  *   绝不退化成 text/plain + "[object FormData]"；
  * - reserve/release：queueMax 满时抛 QueueFullError（带排队数），release 归还名额且幂等；
- * - FIFO 串行：两个 generate 并发发起，第二个请求必须等第一个响应结束才到达 server；
+ * - FIFO 串行（concurrency=1）：两个 generate 并发发起，第二个请求必须等第一个响应结束才到达 server；
+ * - 并发槽位（concurrency=2）：两个请求必须都到达 server 后才各自响应；热扩容只在下次 releaseSlot 生效、不偷跑；
  * - b64_json 解码与 MIME 推断（output_format 优先，未知格式按魔数兜底）；
  *   超过 GEN_MAX_BYTES 抛 ImageGenError；
  * - 非 2xx：错误文案含状态码、长度 <200 字符、不含完整响应体；
@@ -33,6 +34,7 @@ process.env.GEN_OUTPUT_FORMAT = "png";
 // 上限压小（64 字节）：正常出图 16 字节能过、超限测试 65 字节被拒。
 process.env.GEN_MAX_BYTES = "64";
 process.env.GEN_QUEUE_MAX = "2";
+process.env.GEN_CONCURRENCY = "1";
 process.env.GEN_TIMEOUT_MS = "5000";
 // 坏代理：本文件所有请求都指向 127.0.0.1（私网），dispatcherFor 全部命中直连分支、
 // 改走 undici 8 的 fetch——文件因此整体覆盖「命中 dispatcher」路径（JSON 请求顺带被
@@ -249,6 +251,86 @@ test("并发 generate 串行：第二个请求必须等第一个响应结束才�
   await Promise.all([p1, p2]);
   // 两张都结束后名额归还。
   assert.equal(client.queued, 0);
+});
+
+test("concurrency=2 时两个请求真并行：两个都到达 server 之后才各自响应", async () => {
+  const prev = config.gen.concurrency;
+  config.gen.concurrency = 2;
+  const pending: Array<() => void> = [];
+  try {
+    const arrivals: number[] = [];
+    // 两个请求都到齐后才统一响应：若是串行，第二个永远到不了，waitUntil 会超时。
+    serve((_item, respond) => {
+      arrivals.push(arrivals.length + 1);
+      pending.push(() => respond(200, okBody));
+      if (arrivals.length === 2) for (const done of pending.splice(0)) done();
+    });
+
+    const client = new ImageGenClient();
+    const t1 = client.reserve();
+    const t2 = client.reserve();
+    const p1 = client.generate(t1, { prompt: "第一张" });
+    const p2 = client.generate(t2, { prompt: "第二张" });
+
+    try {
+      await waitUntil(() => arrivals.length === 2);
+      await Promise.all([p1, p2]);
+      assert.equal(arrivals.length, 2);
+      assert.equal(client.queued, 0);
+    } finally {
+      // 失败路径兜底：把仍挂着的请求放行，避免 server.close 卡在未完成的连接上。
+      for (const done of pending.splice(0)) done();
+      await Promise.allSettled([p1, p2]);
+    }
+  } finally {
+    config.gen.concurrency = prev;
+  }
+});
+
+test("热扩容只在下一次 releaseSlot 生效：改配置不会让等待者立刻偷跑", async () => {
+  const prev = config.gen.concurrency;
+  config.gen.concurrency = 1;
+  const pending: Array<() => void> = [];
+  let releaseFirst!: () => void;
+  const gate = new Promise<void>((resolve) => (releaseFirst = resolve));
+  const client = new ImageGenClient();
+  let p1: Promise<unknown> | undefined;
+  let p2: Promise<unknown> | undefined;
+  try {
+    const arrivals: number[] = [];
+    serve((_item, respond) => {
+      arrivals.push(arrivals.length + 1);
+      if (arrivals.length === 1) void gate.then(() => respond(200, okBody));
+      else {
+        pending.push(() => respond(200, okBody));
+        for (const done of pending.splice(0)) done();
+      }
+    });
+
+    p1 = client.generate(client.reserve(), { prompt: "第一张" });
+    p2 = client.generate(client.reserve(), { prompt: "第二张" });
+
+    // concurrency=1：第一张在跑，第二张进 FIFO 等待。
+    await waitUntil(() => arrivals.length === 1);
+    await delay(150);
+    assert.equal(arrivals.length, 1);
+
+    // 扩容到 2 不会唤醒已排队的等待者（槽位只在 releaseSlot 里派发）。
+    config.gen.concurrency = 2;
+    await delay(150);
+    assert.equal(arrivals.length, 1);
+
+    // 第一张结束后 releaseSlot 派发槽位，第二张才发出。
+    releaseFirst();
+    await waitUntil(() => arrivals.length === 2);
+    await Promise.all([p1, p2]);
+    assert.equal(client.queued, 0);
+  } finally {
+    releaseFirst();
+    for (const done of pending.splice(0)) done();
+    await Promise.allSettled([p1, p2]);
+    config.gen.concurrency = prev;
+  }
 });
 
 test("未知 output_format 时按字节魔数兜底推断 MIME", async () => {

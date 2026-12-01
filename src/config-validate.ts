@@ -99,6 +99,13 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
     if (!Number.isInteger(cfg.gen.queueMax) || cfg.gen.queueMax < 1) {
       errors.push(`GEN_QUEUE_MAX 必须是正整数（当前 ${cfg.gen.queueMax}）`);
     }
+    if (!Number.isInteger(cfg.gen.concurrency) || cfg.gen.concurrency < 1) {
+      errors.push(`GEN_CONCURRENCY 必须是正整数（当前 ${cfg.gen.concurrency}）`);
+    } else if (Number.isInteger(cfg.gen.queueMax) && cfg.gen.queueMax < cfg.gen.concurrency) {
+      errors.push(
+        `GEN_QUEUE_MAX（${cfg.gen.queueMax}）必须 ≥ GEN_CONCURRENCY（${cfg.gen.concurrency}），否则并发槽位永远填不满`,
+      );
+    }
   }
 
   // 今日女友：启用时形状必须自洽。风格库存在性 / 配额语法 / 标签库装载都依赖文件系统，

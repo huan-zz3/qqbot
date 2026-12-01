@@ -934,13 +934,13 @@ export class ChatRuntime {
   /**
    * 发送生图开始的提示：与 opencode 开场通知同理，只记账（归零 + [send] 日志）、不写入会话历史，
    * 避免这行提示被模型照抄进回复；发送失败只记 warn、不重抛（imageGenTool 的 notice 契约要求不抛出）。
-   * ahead 是本张前面还有几张在画：队列里排队时（ahead > 0）在文案后拼「（当前排在队列第 N 位）」，
-   * N = ahead + 1；没排队（ahead === 0）用原文。
+   * ahead 是本张前面还有几张在处理中（含仍在导演阶段的）：有排队（ahead > 0）时在文案后拼
+   * 「（前面还有 N 张在处理中）」，N = ahead；没排队（ahead === 0）用原文。
    */
   private async sendImageNotice(session: Session, ahead: number): Promise<void> {
     const notice = config.gen.notice;
     if (!notice) return;
-    const text = ahead > 0 ? `${notice}（当前排在队列第 ${ahead + 1} 位）` : notice;
+    const text = ahead > 0 ? `${notice}（前面还有 ${ahead} 张在处理中）` : notice;
     try {
       await this.deps.client.sendMessage(session.target, [textSegment(text)]);
       this.markSent(session, text);
