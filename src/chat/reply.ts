@@ -179,7 +179,7 @@ export function buildSystemPrompt(ctx: ReplyContext, toolNames: string[], search
   // ——generateReply 的兜底路径会照样发送正文并写入历史。
   lines.push(
     "",
-    "发送机制：调用 send_reply 时，正文与表情包都取自它的参数；最终没有调用它时，系统只能按纯文本兜底发出正文（不带表情包）。",
+    "发送机制：调用 send_reply 时，正文与表情包都取自它的参数；最终没有调用它时，系统只能按纯文本兜底发出正文，应避免这种情况（不带表情包）。",
   );
   return lines.join("\n");
 }
@@ -278,7 +278,7 @@ export function sendReplyTool(ids: readonly number[]): ToolDefinition {
     type: "function",
     function: {
       name: "send_reply",
-      description: "把回复发到聊天里；必须调用本工具来回复。",
+      description: "把回复发到聊天里；必须调用本工具来回复，禁止不走该工具去发送文字。",
       parameters: { type: "object", properties, required: ["text"] },
     },
   };
