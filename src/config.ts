@@ -540,10 +540,11 @@ export function buildConfig() {
       model: str("GEN_MODEL"),
       // 出图尺寸（如 1024x1024）；必须非空且不含空白。
       size: str("GEN_SIZE", "1024x1024"),
-      // 出图格式（png/jpeg/webp）；必须非空且不含空白。
-      outputFormat: str("GEN_OUTPUT_FORMAT", "png"),
-      // 空=不发送该字段。
-      outputCompression: str("GEN_OUTPUT_COMPRESSION"),
+      // 出图格式：默认 jpeg，归一为小写后进 config（config-validate.ts 的白名单只留 png/jpeg，
+      // 且 MIME 查表依赖小写）。webp 因本部署 edits 不支持被拒。
+      outputFormat: str("GEN_OUTPUT_FORMAT", "jpeg").toLowerCase(),
+      // 输出质量（JPEG 的 quality），默认 85；PNG 会忽略该字段，留空即等于默认值。
+      outputCompression: str("GEN_OUTPUT_COMPRESSION", "85"),
       // 单次生图请求超时（毫秒）；只包 fetch，不包排队等待。
       timeoutMs: num("GEN_TIMEOUT_MS", 120000),
       // 单张出图字节上限，超出判失败。

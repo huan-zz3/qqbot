@@ -324,9 +324,10 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 
 开启后回复模型多一个 `generate_image` 工具，参数：`style`（风格名，取值来自风格库，工具参数说明里带每个风格的简介）、`prompt`（完整的中文画面描述）、`reference`（可选，模型可见上下文里的参考图编号）。内部先把「风格正文 + 中文画面描述（+ 参考图）」交给**导演 LLM** 改写成一段英文绘图提示词，再请求 OpenAI 兼容生图服务出图；图片不落盘，以 `base64://` 直接发 QQ。图片插在所有文字之后、表情包/语音之前，是独立一条消息。一次回复最多画一张：生图组 `maxRounds=1`——模型把风格名/参考图编号写错时，本批也只有一次机会（失败文本会列出可用值，但不会再给一次调用额度）。
 
-- **端点兼容**：无参考图走 `POST /images/generations`（JSON），有参考图走 `POST /images/edits`（multipart，单张用 `image` 字段，绝不发 `image[]`）。上游实测（sd.cpp）：`generations` 只读取 `prompt` / `n` / `size` / `output_format` / `output_compression`，`model` 与 `response_format` 被忽略；响应只有 `data[0].b64_json`（没有 url），所以本实现也不发 `response_format`。`output_format` 合法值 png / jpeg（部署开 `SD_WEBP=ON` 时 webp 也可用）。实测耗时：1024x1024 约 17s、720x1280 约 12s、带参考图 edits 约 32s。配了 `PROXY_URL` 时，本机/私网（`127.*`、`10.*`、`192.168.*`、`172.16-31.*`、`localhost`、`::1`、`*.local`）的生图/导演端点会直连，公网端点才走代理。
+- **端点兼容**：无参考图走 `POST /images/generations`（JSON），有参考图走 `POST /images/edits`（multipart，单张用 `image` 字段，绝不发 `image[]`）。上游实测（sd.cpp）：`generations` 只读取 `prompt` / `n` / `size` / `output_format` / `output_compression`，`model` 与 `response_format` 被忽略；响应只有 `data[0].b64_json`（没有 url），所以本实现也不发 `response_format`。`output_format` 合法值 png / jpeg，`output_compression` 是 0–100 的 quality（即 JPEG 的 quality）——**PNG 编码不吃这个参数**，传什么值体积都差不多，想压体积必须选 jpeg。实测耗时：1024x1024 约 17s、720x1280 约 12s、带参考图 edits 约 32s。配了 `PROXY_URL` 时，本机/私网（`127.*`、`10.*`、`192.168.*`、`172.16-31.*`、`localhost`、`::1`、`*.local`）的生图/导演端点会直连，公网端点才走代理。
+- **默认压缩**：`GEN_OUTPUT_FORMAT` 默认 `jpeg`、`GEN_OUTPUT_COMPRESSION` 默认 `85`，即「什么都不配」拿回来的就是压缩后的 JPEG（512×512 约 50KB，而不是 PNG 的 500KB），后续发送、会话历史里的参考图、内存字节预算全都用这一份，不另存高质量原件。压缩参数只由 `.env` 决定，模型与风格都不能覆盖。`webp` 体积最小，但本部署的 `/images/edits` 是 `allow_webp=false`（带参考图必 400），所以启动期直接拒绝 `webp`，不提供「配了却半残」的格式。
 - **运维警告**：zimage 族模型带 `image` 的 edits 会触发 GGML_ASSERT，**直接杀掉整个服务进程**；只有 flux / moss 可以带图编辑。代码不做这个判断（约束只写在这里），选模型时自行避开。
-- `GEN_SIZE` / `GEN_OUTPUT_FORMAT` 只校验非空且不含空白；`GEN_OUTPUT_COMPRESSION` 留空=不发送该字段，配了必须是有限数字（不能含空白或非数字）。其余原样透传；非法值由上游 400 回显，bot 把错误文本原样转告（不静默吞掉）。
+- `GEN_SIZE` 只校验非空且不含空白，其余原样透传（非法尺寸由上游 400 回显，bot 把错误文本原样转告，不静默吞掉）。`GEN_OUTPUT_FORMAT` 在配置边界就收成白名单 `png` / `jpeg`（大小写不敏感、归一为小写），写错或填 `webp` 启动即报错；`GEN_OUTPUT_COMPRESSION` 必须是 0–100 的整数（拒绝 `85.5`、`101`、`-1`、含空白或非数字），越界不做运行期 clamp——后端会 `std::clamp` 静默改变你的意思，且 JPEG 在 quality>90 时 `stbi_write_jpg` 的采样行为会变，这类都算配置错误而非上游裁决。
 - **与 `send_reply` 的配合**：同一轮里既调 `send_reply` 又调 `generate_image` 时，`send_reply` 被忽略（终局工具与普通工具同轮的既有语义）；模型下一轮看到「图片已生成」后再调 `send_reply`，图随文字一起发出。
 - **历史记录**：成功后会话历史里单独记一条 bot 消息 `[图片：<导演最终提示词>]`（导演失败回退中文直拼时是中文提示词），超过 `GEN_NOTE_MAX_CHARS` 截断；同时这条记录挂上图片字节（`ChatRecord.generated`，进程内存、不落盘），供后续改图当参考图。记忆与 decider 看到的仍是那段提示词文本，不是图片本身。图片发送失败不重试，改为补发 `GEN_SEND_FAIL_TEXT`，**且不挂字节**（群里没收到这张图，不能让它出现在参考图清单里）。
 - **参考图**：取**模型可见上下文（历史窗口）里**的图片/表情包段，以及 **bot 自己之前生成并成功发出的图**（`ChatRecord.generated`，含今日女友图与入群欢迎图），两类共用同一套 `#n` 编号、每批重排（以当批清单为准）。群友图按出现顺序编号、**不带图片描述**；bot 图一条带「内容：<摘要>」便于模型判断「是不是要改的那张」。不设张数上限（受上下文窗口自然限制），一次生成最多用一张；商城表情（mface）与动图（gif）不支持。`reference` 参数接受数字或数字字符串（如 `1` / `"1"`）。**群友图只有工具真正被调用时才下载**（QQ 图床 URL 可能已过期，下载失败如实转告；下载上限走 `IMAGES_MAX_BYTES`，不是 `GEN_MAX_BYTES`）；**bot 图直接用内存字节，不下载**。生成图字节有进程级总预算（128MB），超出后从最旧的开始丢弃字节（记录与文本保留，清单里自然消失），因此很旧的 bot 图可能已不可引用。
@@ -358,8 +359,8 @@ anime.md：
 | `GEN_API_KEY` | | 可空；空则不发 `Authorization` |
 | `GEN_MODEL` | | 可空；空则不发送 `model` 字段（上游会忽略该字段） |
 | `GEN_SIZE` | 1024x1024 | 出图尺寸；须非空且不含空白 |
-| `GEN_OUTPUT_FORMAT` | png | 出图格式（png/jpeg/webp）；须非空且不含空白，非法值由上游 400 回显 |
-| `GEN_OUTPUT_COMPRESSION` | | 空=不发送该字段；配了必须是有限数字（不能含空白或非数字） |
+| `GEN_OUTPUT_FORMAT` | jpeg | 出图格式，白名单 `png` / `jpeg`（大小写不敏感、归一为小写；`webp` 被拒——`edits` 不支持，带参考图会 400）。PNG 不受压缩参数影响，体积不会变小 |
+| `GEN_OUTPUT_COMPRESSION` | 85 | JPEG 的 quality，0–100 整数；留空即 85。PNG 会忽略它 |
 | `GEN_TIMEOUT_MS` | 120000 | 单次生图请求超时（毫秒）；排队等待不计入 |
 | `GEN_MAX_BYTES` | 8388608 | 单张出图字节上限，超出判失败 |
 | `GEN_STYLE_DIR` | data/image-styles | 风格库目录；路径启动时装载（改路径需重启），目录内容懒重扫 |
@@ -372,7 +373,7 @@ anime.md：
 | `GEN_DIRECTOR_TIMEOUT_MS` / `GEN_DIRECTOR_MAX_TOKENS` | 60000 / 1024 | 导演请求超时（毫秒）与输出上限 |
 | `GEN_DIRECTOR_PROMPT` | （内置说明） | 导演系统提示词；留空用内置默认 |
 
-启用时的启动校验：`GEN_API_BASE_URL` 必填，`GEN_SIZE` / `GEN_OUTPUT_FORMAT` 非空且不含空白，`GEN_OUTPUT_COMPRESSION` 留空=不发送、配了必须是有限数字（不能含空白或非数字），`GEN_TIMEOUT_MS` / `GEN_MAX_BYTES` / `GEN_NOTE_MAX_CHARS` / `GEN_DIRECTOR_TIMEOUT_MS` / `GEN_DIRECTOR_MAX_TOKENS` 为正，`GEN_QUEUE_MAX` 为正整数；任一不满足启动即报错退出。除 `GEN_ENABLED`（需重启）与 `GEN_STYLE_DIR` 的路径本身（启动时装载）外，其余 `GEN_*` 调用时现读，`/重载` 即生效。
+启用时的启动校验：`GEN_API_BASE_URL` 必填，`GEN_SIZE` 非空且不含空白，`GEN_OUTPUT_FORMAT` 必须是 `png` / `jpeg`（`webp` 直接拒绝），`GEN_OUTPUT_COMPRESSION` 必须是 0–100 的整数（留空即 85），`GEN_TIMEOUT_MS` / `GEN_MAX_BYTES` / `GEN_NOTE_MAX_CHARS` / `GEN_DIRECTOR_TIMEOUT_MS` / `GEN_DIRECTOR_MAX_TOKENS` 为正，`GEN_QUEUE_MAX` 为正整数；任一不满足启动即报错退出。除 `GEN_ENABLED`（需重启）与 `GEN_STYLE_DIR` 的路径本身（启动时装载）外，其余 `GEN_*` 调用时现读，`/重载` 即生效。
 
 ## 语音回复（可选）
 

@@ -145,6 +145,44 @@ test("a non-numeric GEN_OUTPUT_COMPRESSION rejects the whole reload", () => {
   assert.equal(config.gen.enabled, false);
 });
 
+test("an out-of-range GEN_OUTPUT_COMPRESSION rejects the whole reload", () => {
+  for (const value of ["101", "-1"]) {
+    const errors = expectReloadError(() => reloadConfig(envFile([...GEN_VALID, `GEN_OUTPUT_COMPRESSION=${value}`])));
+    assert.ok(errors.some((line) => line.includes("GEN_OUTPUT_COMPRESSION")), `${value}: ${errors.join(" | ")}`);
+    assert.equal(config.gen.enabled, false);
+  }
+});
+
+test("a non-integer GEN_OUTPUT_COMPRESSION rejects the whole reload", () => {
+  const errors = expectReloadError(() => reloadConfig(envFile([...GEN_VALID, "GEN_OUTPUT_COMPRESSION=80.5"])));
+  assert.ok(errors.some((line) => line.includes("GEN_OUTPUT_COMPRESSION")), errors.join(" | "));
+  assert.equal(config.gen.enabled, false);
+});
+
+test("a missing GEN_OUTPUT_COMPRESSION reloads with the default 85", () => {
+  const result = reloadConfig(envFile([...GEN_VALID]));
+  assert.equal(config.gen.enabled, true);
+  assert.equal(config.gen.outputCompression, "85");
+  assert.ok(!result.unknown.includes("GEN_OUTPUT_COMPRESSION"));
+  // 收尾：恢复默认关闭，避免污染后续用例。
+  reloadConfig(envFile());
+  assert.equal(config.gen.enabled, false);
+});
+
+test("GEN_OUTPUT_FORMAT=webp rejects the whole reload", () => {
+  const errors = expectReloadError(() => reloadConfig(envFile([...GEN_VALID, "GEN_OUTPUT_FORMAT=webp"])));
+  assert.ok(errors.some((line) => line.includes("GEN_OUTPUT_FORMAT")), errors.join(" | "));
+  assert.equal(config.gen.enabled, false);
+});
+
+test("GEN_OUTPUT_FORMAT is case-insensitive and normalized to lowercase", () => {
+  reloadConfig(envFile([...GEN_VALID, "GEN_OUTPUT_FORMAT=JPEG"]));
+  assert.equal(config.gen.enabled, true);
+  assert.equal(config.gen.outputFormat, "jpeg");
+  reloadConfig(envFile());
+  assert.equal(config.gen.enabled, false);
+});
+
 test("a numeric GEN_OUTPUT_COMPRESSION reloads without errors", () => {
   const result = reloadConfig(envFile([...GEN_VALID, "GEN_OUTPUT_COMPRESSION=80"]));
   assert.equal(config.gen.outputCompression, "80");

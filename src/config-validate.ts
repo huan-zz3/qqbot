@@ -61,7 +61,9 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
   }
 
   // 文生图：启用时必填项与形状必须自洽（尺寸/格式/压缩级别都进请求体，配错会在每次出图时才炸）。
-  // 不校验 outputFormat 白名单、size 格式、compression 的 0-100 范围：格式由服务端裁决；
+  // 格式白名单与压缩区间必须在这里校验：后端 clamp 会静默改变语义（配了 150 悄悄按 100 跑）；
+  // JPEG 在 quality>90 时采样行为会变化（不是单纯更清晰）；png 下压缩参数完全无效，
+  // webp 在本部署的 /images/edits 不被支持，带参考图的请求必然 400，故整体拒绝。
   // GEN_API_KEY 允许为空（有的端点免鉴权）。
   if (cfg.gen.enabled) {
     if (!cfg.gen.apiBaseUrl) errors.push("GEN_ENABLED=true 但缺少 GEN_API_BASE_URL");
@@ -71,12 +73,18 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
     }
     if (!cfg.gen.outputFormat || /\s/.test(cfg.gen.outputFormat)) {
       errors.push(`GEN_ENABLED=true 时 GEN_OUTPUT_FORMAT 必须非空且不含空白（当前 ${cfg.gen.outputFormat || "空"}）`);
+    } else if (cfg.gen.outputFormat === "webp") {
+      errors.push(
+        `GEN_OUTPUT_FORMAT=webp 已被禁用：本部署的 /images/edits 不支持 webp（带参考图的请求会 400），请改用 png 或 jpeg`,
+      );
+    } else if (!["png", "jpeg"].includes(cfg.gen.outputFormat)) {
+      errors.push(`GEN_OUTPUT_FORMAT 必须是 png/jpeg 之一（当前 ${cfg.gen.outputFormat}；webp 已禁用）`);
     }
-    // 压缩级别会经 Number() 进请求体（"080"→80）：非数字会变成 NaN，JSON 序列化成 null、
-    // multipart 变 "NaN" 发出去——连「由服务端裁决」都做不到，必须在配置边界拒绝。
-    // 只豁免范围与格式白名单：那些服务端能如实裁决。
-    if (cfg.gen.outputCompression && (/\s/.test(cfg.gen.outputCompression) || !Number.isFinite(Number(cfg.gen.outputCompression)))) {
-      errors.push(`GEN_OUTPUT_COMPRESSION 必须是数字（当前 ${cfg.gen.outputCompression}）`);
+    // 压缩级别会经 Number() 进请求体（"080"→80）：必须是 0–100 的整数。
+    // 非数字会变成 NaN（JSON 序列化成 null、multipart 变 "NaN"），小数或越界则只能靠后端
+    // 静默 clamp——都在配置边界拒绝，运行期不再 clamp。
+    if (!/^\d+$/.test(cfg.gen.outputCompression) || Number(cfg.gen.outputCompression) > 100) {
+      errors.push(`GEN_OUTPUT_COMPRESSION 必须是 0–100 的整数（当前 ${cfg.gen.outputCompression || "空"}）`);
     }
     const positives: [string, number][] = [
       ["GEN_TIMEOUT_MS", cfg.gen.timeoutMs],

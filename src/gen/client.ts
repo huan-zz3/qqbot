@@ -9,7 +9,8 @@
  *
  * 请求约定：有参考图走 multipart /images/edits（image/prompt/n/size/output_format，
  * 绝不发 image[]、mask、response_format）；无参考图走 JSON /images/generations；
- * model 与 output_compression 留空不发送；Authorization 仅在配了 key 时携带。
+ * output_compression 恒发送（配置默认 85、校验保证是 0–100 整数），model 留空不发送；
+ * Authorization 仅在配了 key 时携带。
  */
 import { FormData as UndiciFormData, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from "undici";
 
@@ -55,13 +56,13 @@ function referenceFilename(mime: string): string {
   return `reference.${EDIT_EXTENSIONS[mime] ?? mime.split("/")[1] ?? "png"}`;
 }
 
-/** 无参考图时的 /images/generations JSON 请求体（model/output_compression 留空不发送）。 */
+/** 无参考图时的 /images/generations JSON 请求体（model 留空不发送；output_compression 恒发送）。 */
 export function buildGenerationBody(prompt: string): Record<string, unknown> {
   const gen = config.gen;
   const body: Record<string, unknown> = { prompt, n: 1, size: gen.size, output_format: gen.outputFormat };
   if (gen.model) body.model = gen.model;
   // 数字字符串规整成 Number（"080"→80）。
-  if (gen.outputCompression) body.output_compression = Number(gen.outputCompression);
+  body.output_compression = Number(gen.outputCompression);
   return body;
 }
 
@@ -87,7 +88,7 @@ export function buildEditForm(
   form.append("size", gen.size);
   form.append("output_format", gen.outputFormat);
   if (gen.model) form.append("model", gen.model);
-  if (gen.outputCompression) form.append("output_compression", String(Number(gen.outputCompression)));
+  form.append("output_compression", String(Number(gen.outputCompression)));
   return form;
 }
 
@@ -159,7 +160,14 @@ export class ImageGenClient {
     const headers: Record<string, string> = {};
     if (gen.apiKey) headers.Authorization = `Bearer ${gen.apiKey}`;
     if (!reference) headers["Content-Type"] = "application/json";
-    logger.info("[gen] 开始", `#${ticket}`, reference ? "参考图" : "无参考图", input.prompt.slice(0, 100));
+    logger.info(
+      "[gen] 开始",
+      `#${ticket}`,
+      reference ? "参考图" : "无参考图",
+      `格式=${gen.outputFormat}`,
+      `压缩=${gen.outputCompression}`,
+      input.prompt.slice(0, 100),
+    );
     const started = Date.now();
     let response: Response;
     // 内网端点（如本地生图服务）直连绕过全局代理，经代理反而连不上；公网端点

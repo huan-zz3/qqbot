@@ -2,7 +2,7 @@
  * gen-client.test.ts —— src/gen/client.js 的生图请求测试。
  *
  * 覆盖：
- * - 无参考图：POST /images/generations，JSON 含 prompt/n:1/size/output_format，
+ * - 无参考图：POST /images/generations，JSON 含 prompt/n:1/size/output_format/output_compression，
  *   不含 response_format；GEN_MODEL 非空时带 model、留空不带；GEN_API_KEY 为空时
  *   不发 Authorization、非空时 Bearer 正确；
  * - 有参考图：POST /images/edits multipart，字段 image（filename/type）、prompt、n、
@@ -15,7 +15,7 @@
  * - b64_json 解码与 MIME 推断（output_format 优先，未知格式按魔数兜底）；
  *   超过 GEN_MAX_BYTES 抛 ImageGenError；
  * - 非 2xx：错误文案含状态码、长度 <200 字符、不含完整响应体；
- * - output_compression：空不发送、非空规整成数字。
+ * - output_compression：默认 85 恒发送、配了按数字规整（不再有「留空不发送」的路径）。
  *
  * 说明：请求发往本地 http.createServer（不触网）；GEN_API_BASE_URL 在 server 监听后
  * 才知道端口，故动态写进 config.gen（其余配置在动态 import 前用 env 设置）。
@@ -38,7 +38,7 @@ process.env.GEN_TIMEOUT_MS = "5000";
 // 改走 undici 8 的 fetch——文件因此整体覆盖「命中 dispatcher」路径（JSON 请求顺带被
 // 验证不受影响）；坏代理若被误用，任何用例都会连不上而失败。
 process.env.PROXY_URL = "http://127.0.0.1:1";
-// GEN_API_BASE_URL / GEN_OUTPUT_COMPRESSION 留空：前者由测试动态写入，后者测「留空不发送」。
+// GEN_API_BASE_URL 留空：由测试动态写入。GEN_OUTPUT_COMPRESSION 不设，验证默认值 85。
 
 const { config } = await import("../src/config.js");
 const { ImageGenClient, ImageGenError, QueueFullError, buildEditForm, buildGenerationBody } = await import(
@@ -304,13 +304,11 @@ test("非 2xx：错误文案含状态码、长度受限、不含完整响应体"
   assert.equal(client.queued, 0);
 });
 
-test("output_compression：空不发送、非空规整成数字", () => {
-  // 未配置（空）：JSON 与 multipart 都不带该字段。
-  assert.equal("output_compression" in buildGenerationBody("p"), false);
-  assert.equal(
-    [...buildEditForm("p", { bytes: Buffer.from("r"), mime: "image/png" }).keys()].includes("output_compression"),
-    false,
-  );
+test("output_compression：默认 85 恒发送、配了按数字规整", () => {
+  // 未设 env：默认 85，JSON 里是数字、multipart 里是字符串，一律发送。
+  assert.equal(config.gen.outputCompression, "85");
+  assert.equal(buildGenerationBody("p").output_compression, 85);
+  assert.equal(buildEditForm("p", { bytes: Buffer.from("r"), mime: "image/png" }).get("output_compression"), "85");
 
   const prev = config.gen.outputCompression;
   config.gen.outputCompression = "080";

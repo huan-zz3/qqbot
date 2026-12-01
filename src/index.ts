@@ -279,8 +279,14 @@ async function main(): Promise<void> {
       }
       imageGen = { client: new ImageGenClient(), styles };
       logger.info(
-        `gen=on(size=${config.gen.size}, styles=${styles.names().length}, director=${resolveLlm(process.env).model})`,
+        `gen=on(size=${config.gen.size}, styles=${styles.names().length}, director=${resolveLlm(process.env).model}, format=${config.gen.outputFormat}, compression=${config.gen.outputCompression})`,
       );
+      // PNG 编码不读 output_compression：体积不会因该参数变小。
+      if (config.gen.outputFormat === "png") {
+        logger.warn(
+          "GEN_OUTPUT_FORMAT=png：PNG 编码不受 output_compression 影响，出图体积不会变小；要压体积请设 GEN_OUTPUT_FORMAT=jpeg",
+        );
+      }
     } catch (error) {
       logger.error(`GEN_ENABLED=true 但风格目录不可用：${(error as Error).message}`);
       process.exit(1);
