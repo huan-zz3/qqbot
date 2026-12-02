@@ -5,7 +5,7 @@
  * - 状态机 noteDown 幂等、noteTick 的首次/重复/repeatMs=0 行为、noteUp 的三种情形；
  * - 三个函数都不修改入参；
  * - formatDuration 的秒档与分秒档、负数按 0；
- * - ntfyRequest 的 URL 拼装 / topic 编码 / body 与鉴权头。
+ * - ntfyRequest 的 URL 拼装 / topic 编码 / 请求头（X-Title 等）与鉴权头。
  *
  * 注意：ALERT_* env 必须在动态 import 之前设置（config.ts 在 import 时读取）。
  * 本文件不发任何真实网络请求。
@@ -140,7 +140,7 @@ test("formatDuration 负数按 0", () => {
   assert.equal(formatDuration(-5000), "0 秒");
 });
 
-// URL 末尾斜杠被剥，topic 被 encode，body 是 JSON 且 priority/tags 正确。
+// URL 末尾斜杠被剥，topic 被 encode，正文是纯文本，元数据走请求头。
 test("ntfyRequest 拼装告警请求", () => {
   const { url, init } = ntfyRequest({
     url: "https://ntfy.example///",
@@ -152,15 +152,13 @@ test("ntfyRequest 拼装告警请求", () => {
   });
   assert.equal(url, "https://ntfy.example/a%20b%2Fc");
   assert.equal(init.method, "POST");
-  assert.equal(init.headers["Content-Type"], "application/json");
+  assert.equal(init.headers["Content-Type"], "text/plain; charset=utf-8");
+  assert.equal(init.headers["X-Priority"], "5");
+  assert.equal(init.headers["X-Tags"], "rotating_light");
+  // 中文标题按 utf8→latin1 塞进头，服务端还原后必须与原标题逐字节相同。
+  assert.equal(Buffer.from(init.headers["X-Title"], "latin1").toString("utf8"), "NapCat 离线");
   assert.equal(init.headers.Authorization, undefined);
-  const body = JSON.parse(init.body) as Record<string, unknown>;
-  assert.deepEqual(body, {
-    title: "NapCat 离线",
-    message: "已断开 5 秒",
-    priority: 5,
-    tags: ["rotating_light"],
-  });
+  assert.equal(init.body, "已断开 5 秒");
 });
 
 // 恢复告警用 priority 3 + 对勾图标；有 token 时带 Bearer。
@@ -175,7 +173,8 @@ test("ntfyRequest 恢复告警带 Bearer 鉴权", () => {
     timeoutMs: 10000,
   });
   assert.equal(init.headers.Authorization, "Bearer x");
-  const body = JSON.parse(init.body) as Record<string, unknown>;
-  assert.equal(body.priority, 3);
-  assert.deepEqual(body.tags, ["white_check_mark"]);
+  assert.equal(init.headers["X-Priority"], "3");
+  assert.equal(init.headers["X-Tags"], "white_check_mark");
+  assert.equal(Buffer.from(init.headers["X-Title"], "latin1").toString("utf8"), "NapCat 已恢复");
+  assert.equal(init.body, "已恢复");
 });

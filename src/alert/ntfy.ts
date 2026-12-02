@@ -22,6 +22,18 @@ export type NtfyInput = {
   timeoutMs: number;
 };
 
+/**
+ * 把任意 UTF-8 字符串塞进 HTTP 头值。
+ *
+ * undici 的 fetch 按 ByteString 校验头值，任何 >255 的码点直接抛
+ * `Cannot convert argument to a ByteString ...`，所以中文标题不能原样当值。
+ * 先取 UTF-8 字节再按 latin1 解码成字符串：每个字节都落在 0x00–0xFF，
+ * undici 允许原样上线路由，服务端按 UTF-8 解回原文。
+ */
+function hdr(s: string): string {
+  return Buffer.from(s, "utf8").toString("latin1");
+}
+
 /** 拼出一次 ntfy 发布的请求；不发送，便于单测。 */
 export function ntfyRequest(input: NtfyInput): {
   url: string;
@@ -29,11 +41,19 @@ export function ntfyRequest(input: NtfyInput): {
 } {
   // 主题名必须当作路径的一段编码（可能含库不允许的字符）；末尾斜杠先剥掉避免双斜杠。
   const url = `${input.url.replace(/\/+$/, "")}/${encodeURIComponent(input.topic)}`;
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  // 用请求头而不是 JSON body：本部署的 ntfy 前置反代不解析 JSON body，
+  // 会把整段 JSON 当纯文本正文存下来，title / priority / tags 全部丢失
+  // （Android 端拿到默认优先级 3、无标题、正文是一串 JSON，于是不弹窗）。
+  // 实测改用 X-Title / X-Priority / X-Tags 请求头后服务端能正确落库。
+  const headers: Record<string, string> = {
+    "Content-Type": "text/plain; charset=utf-8",
+    "X-Title": hdr(input.title),
+    "X-Priority": String(input.priority),
+    // tags 只用来给 App 一个图标：告警用警报灯，恢复用对勾。
+    "X-Tags": input.priority === 5 ? "rotating_light" : "white_check_mark",
+  };
   if (input.token) headers.Authorization = `Bearer ${input.token}`;
-  // tags 只用来给 App 一个图标：告警用警报灯，恢复用对勾。
-  const tags = input.priority === 5 ? ["rotating_light"] : ["white_check_mark"];
-  const body = JSON.stringify({ title: input.title, message: input.message, priority: input.priority, tags });
+  const body = input.message;
   return { url, init: { method: "POST", headers, body } };
 }
 
