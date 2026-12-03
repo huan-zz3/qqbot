@@ -1,9 +1,9 @@
 ﻿轴,角色,子类,标签,中文译名,使用量,是否废弃,层级,档位,审美,审美理由,原小类,冲突,标签页
 pose,single,,standing,站着,1313043,,core,normal,good,站立，基础,站姿与基本体态,,https://tags.latent.moe/zh-CN/t/standing
 pose,single,,sitting,坐着,1295174,,core,normal,good,坐姿，基础,坐姿,,https://tags.latent.moe/zh-CN/t/sitting
-pose,single,,lying,躺卧,615130,,core,normal,weak,卧,卧姿,,https://tags.latent.moe/zh-CN/t/lying
+pose,single,,lying,躺卧,615130,,core,normal,good,卧,卧姿,,https://tags.latent.moe/zh-CN/t/lying
 pose,single,,crossed_legs,交叉腿,105315,,core,normal,good,交叠腿，优雅,站姿与基本体态,,https://tags.latent.moe/zh-CN/t/crossed_legs
-pose,single,,sleeping,睡觉,99845,,core,normal,weak,睡,行走奔跑与跳跃,,https://tags.latent.moe/zh-CN/t/sleeping
+pose,single,,sleeping,睡觉,99845,,core,normal,good,睡,行走奔跑与跳跃,,https://tags.latent.moe/zh-CN/t/sleeping
 pose,single,,standing_straight,亭亭而立,9100,,core,normal,good,基础,补充审美词,,extra
 pose,single,,sitting_gracefully,端坐,9000,,core,normal,good,优雅,补充审美词,,extra
 pose,single,,looking_over_shoulder,回眸姿,9000,,core,normal,good,东亚经典,补充审美词,,extra
@@ -12,4 +12,4 @@ pose,single,,walking_pose,行走中,8900,,core,normal,good,动态,补充审美�
 pose,single,,leaning_on_wall,倚墙,8800,,core,normal,good,松弛,补充审美词,,extra
 pose,single,,hand_on_hip,手扶腰,8700,,core,normal,good,自信,补充审美词,,extra
 pose,single,,arms_crossed,抱臂,8600,,core,normal,good,气场,补充审美词,,extra
-pose,single,,leaning,倾斜/倚靠,6696,,core,normal,weak,靠,行走奔跑与跳跃,,https://tags.latent.moe/zh-CN/t/leaning
+pose,single,,leaning,倾斜/倚靠,6696,,core,normal,good,靠,行走奔跑与跳跃,,https://tags.latent.moe/zh-CN/t/leaning

@@ -11,7 +11,7 @@ gaze,single,,bent_over,弯腰,83575,,core,normal,weak,弯腰,头部与躯干朝�
 gaze,single,,eye_contact,眼神交流,68072,,core,normal,good,眼神接触,眼睛,,https://tags.latent.moe/zh-CN/t/eye_contact
 gaze,single,,sideways_glance,斜视,48601,,core,normal,weak,斜视,眼睛,,https://tags.latent.moe/zh-CN/t/sideways_glance
 gaze,single,,leaning_back,向后倾斜,25902,,core,normal,weak,后倾,头部与躯干朝向,,https://tags.latent.moe/zh-CN/t/leaning_back
-gaze,single,,looking_afar,远眺,25357,,core,normal,weak,远望,眼睛,,https://tags.latent.moe/zh-CN/t/looking_afar
+gaze,single,,looking_afar,远眺,25357,,core,normal,good,远望,眼睛,,https://tags.latent.moe/zh-CN/t/looking_afar
 gaze,single,,looking_at_camera,直视镜头,9200,,core,normal,good,互动,补充审美词,,extra
 gaze,single,,soft_gaze_at_viewer,温柔看向镜头,9100,,core,normal,good,亲和,补充审美词,,extra
 gaze,single,,looking_away_softly,轻柔移开视线,8900,,core,normal,good,含蓄,补充审美词,,extra

@@ -93,12 +93,12 @@ const RECIPES: Record<TagRecipe, RecipeCfg> = {
   fullbody: {
     outfit: true,
     must: [
-      "body_type", "proportion", "skin_tone", "hair_color",
+      "bust", "body_type", "proportion", "skin_tone", "hair_color",
       "hair_style", "eye_color", "eye_shape", "expression",
-      "pose", "gaze", "shot", "art_style",
+      "pose", "gaze", "shot", "art_style"
     ],
     opt: {
-      bust: 0.6, face: 0.8, makeup: 0.85, accessories: 0.85,
+      face: 0.8, makeup: 0.85, accessories: 0.85,
       pattern: 0.4, body_detail: 0.4, legwear: 0.65,
       lighting: 0.7, camera: 0.35, palette: 0.6,
       fashion_style: 0.7, sleeve: 0.5, collar_type: 0.4,
@@ -110,12 +110,12 @@ const RECIPES: Record<TagRecipe, RecipeCfg> = {
   scene: {
     outfit: true,
     must: [
-      "skin_tone", "hair_color", "hair_style", "eye_color",
+      "bust", "skin_tone", "hair_color", "hair_style", "eye_color",
       "expression", "space", "lighting", "action", "pose",
-      "shot", "art_style",
+      "shot", "art_style"
     ],
     opt: {
-      body_type: 0.8, proportion: 0.5, bust: 0.3,
+      body_type: 0.8, proportion: 0.5,
       face: 0.6, eye_shape: 0.7, makeup: 0.8,
       gaze: 0.8, camera: 0.6, palette: 0.7,
       environment: 0.75, prop: 0.65, season: 0.35,
