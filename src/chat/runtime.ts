@@ -619,10 +619,14 @@ export class ChatRuntime {
         return; // finally 里仍会重置 busy 并重新 schedule
       }
       // 等识图/引用/名片补全，最多 MEDIA_WAIT_MS；超时就用已就绪的部分继续，并记 warn 以便排查。
+      let mediaTimer: NodeJS.Timeout | undefined;
       const ready = await Promise.race([
         Promise.all(pending.map((record) => record.ready)).then(() => true),
-        sleep(MEDIA_WAIT_MS).then(() => false),
+        new Promise<boolean>((resolve) => {
+          mediaTimer = setTimeout(() => resolve(false), MEDIA_WAIT_MS);
+        }),
       ]);
+      clearTimeout(mediaTimer);
       if (!ready) {
         logger.warn(`[chat] ${session.key} 媒体补全超时（${MEDIA_WAIT_MS}ms），按已就绪内容继续 :: ${summarize(pending)}`);
       }

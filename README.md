@@ -626,7 +626,7 @@ src/
 ```bash
 pnpm dev         # tsx watch
 pnpm test        # node:test，不读本地 .env
-pnpm typecheck
+pnpm typecheck   # 增量类型检查：首次约 15s，之后约 8s
 ```
 
 ## 注意

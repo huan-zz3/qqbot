@@ -10,8 +10,8 @@
 
 ## 命令
 
-- `pnpm test` — `tsx --test tests/*.test.ts`，用 Node 内置 `node:test`（无测试框架）。跑单个文件：`pnpm exec tsx --test tests/gate.test.ts`。
-- `pnpm typecheck` — `tsc --noEmit`。`tsconfig.json` 的 `include` 只有 `src`，**tests/ 不被类型检查**。
+- `pnpm test` — `tsx --test tests/*.test.ts`，用 Node 内置 `node:test`（无测试框架）。跑单个文件：`pnpm exec tsx --test tests/gate.test.ts`。**每个测试文件是一个独立进程**，tsx 冷启动约 1s/文件是主要固定成本；测试里的长等待（`typingDelay`、防抖、`MEMORY_LEARN_DELAY_MS`）都是真实定时器，别改成裸 `sleep()` 绕过。`process()` 等媒体补全的 `MEDIA_WAIT_MS`（35s）定时器**必须在 race 后 `clearTimeout`**：写成 `sleep(MEDIA_WAIT_MS)` 时 loser 定时器不会被清掉，每个跑过回复的文件进程都要挂满 35s 才退出（曾让全量 130s、现在约 69s）。
+- `pnpm typecheck` — `tsc -p tsconfig.typecheck.json`（`extends ./tsconfig.json`，`noEmit` + `incremental`，`tsBuildInfoFile` 在 `node_modules/.cache/`；首次约 15–18s，之后约 8s）。只检查 `src`（`tsconfig.json` 的 `include`），**tests/ 不被类型检查**；`build`/`build:js` 仍用 `tsconfig.json`，两份 buildinfo 互不污染，别把 `incremental` 加进 `tsconfig.json`。
 - `pnpm dev`（tsx watch）/ `pnpm build`（`tsc` → `dist/`，再用 esbuild+Node SEA 打成单文件可执行 `dist/qqbot`；只编 JS 用 `pnpm build:js`）/ `pnpm start`（`node dist/index.js`）。
 - `pnpm learn-history [条数]` — 停掉 bot 后从 NapCat 历史补学记忆（需先 `pnpm build`）。
 - `scripts/build-client.sh` — 交叉编译 Windows 客户端并打 zip（需先设 `AGENT_CLIENT_ENDPOINT` 与 `AGENT_CLIENT_PSK`，产物在 `data/agent-client/`）。`AGENT_CLIENT_PSH_TIMEOUT_MS`/`AGENT_CLIENT_MAX_OUTPUT_CHARS` 也会烧进 exe 作为客户端本地上限，改了必须重新构建并重新分发。客户端版本号来自脚本内的 `AGENT_CLIENT_VERSION`（当前 `0.3.0`），产物名是 `qqbot-agent-0.3.0-win64.zip`，**不读 `package.json`**——客户端版本与 bot 版本无关，兼容判定由线协议 `v` 承担。
