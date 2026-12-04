@@ -160,6 +160,64 @@ function forceReplyGroups(): { groups: Map<number, ForceReplyGroup>; conflicts: 
   return { groups, conflicts };
 }
 
+/** 一个群的今日女友配额覆盖：原始配额串 + 来源编号组（如 `#1`，便于错误与日志定位）。 */
+export type TodayGirlQuotaOverride = { quota: string; source: string };
+
+/**
+ * 按群组装今日女友配额覆盖（TODAY_GIRL_<n>_GROUPS + TODAY_GIRL_<n>_QUOTA）。
+ * 编号组**只覆盖配额**，其它 TODAY_GIRL_* 仍是全局值；覆盖默认组是主用法，不报错。
+ * 缺键/空值/全非法群号/同一群被两个编号组认领都算硬错误，写进 problems（启动 exit(1)、/重载 整批拒绝），
+ * 不混进模块级 issues（那一类只 warn）。两个键都读一遍以记入 usedKeys（/重载 的 unknown 判定依赖它）。
+ */
+function todayGirlQuotaGroups(): { overrides: Map<number, TodayGirlQuotaOverride>; problems: string[] } {
+  const overrides = new Map<number, TodayGirlQuotaOverride>();
+  const problems: string[] = [];
+  const indices = new Set<number>();
+  for (const key of Object.keys(process.env)) {
+    const match = /^TODAY_GIRL_(\d+)_(?:GROUPS|QUOTA)$/.exec(key);
+    if (match) indices.add(Number(match[1]));
+  }
+  for (const index of [...indices].sort((a, b) => a - b)) {
+    const source = `#${index}`;
+    const groupsKey = `TODAY_GIRL_${index}_GROUPS`;
+    const quotaKey = `TODAY_GIRL_${index}_QUOTA`;
+    const quota = str(quotaKey);
+    const groups = idSet(groupsKey);
+    // 缺键/空值/全非法（idSet 结果为空）都积极失败，不静默跳过该组。
+    if (!(process.env[groupsKey]?.trim())) {
+      problems.push(`${groupsKey} 为空或未配置（编号组 ${source} 必须给出生效群）`);
+    } else if (groups.size === 0) {
+      problems.push(`${groupsKey} 没有合法的 QQ 号（编号组 ${source} 必须给出至少一个生效群）`);
+    }
+    if (!quota) problems.push(`${quotaKey} 为空或未配置（编号组 ${source} 必须给出配额）`);
+    for (const id of groups) {
+      const previous = overrides.get(id);
+      if (previous) {
+        problems.push(
+          `群 ${id} 同时被 ${previous.source} 与 ${source} 的 TODAY_GIRL_<n>_GROUPS 认领（每个群只能属于一个编号组）`,
+        );
+      }
+      overrides.set(id, { quota, source });
+    }
+  }
+  return { overrides, problems };
+}
+
+/** 今日女友生效群：TODAY_GIRL_GROUPS 非空则并上编号组群；为空时有编号组就只用编号组（不回退），否则回退 BOT_GROUPS。 */
+function effectiveTodayGirlGroups(
+  declared: ReadonlySet<number>,
+  overrides: ReadonlyMap<number, TodayGirlQuotaOverride>,
+  botGroups: ReadonlySet<number>,
+): Set<number> {
+  if (declared.size > 0) {
+    const groups = new Set(declared);
+    for (const id of overrides.keys()) groups.add(id);
+    return groups;
+  }
+  if (overrides.size > 0) return new Set(overrides.keys());
+  return new Set(botGroups);
+}
+
 /**
  * 读文本文件（UTF-8）并去掉首尾空白。path 为空返回空串；
  * 读取失败直接抛错终止启动（绝不静默回退），错误信息带上变量名与原始路径以便排查。
@@ -245,6 +303,12 @@ export function buildConfig() {
   // 强制回复按群配置：默认组 + 编号组覆盖，冲突文案供启动时 warn。
   const forceReply = forceReplyGroups();
 
+  // 今日女友按群配额：BOT_GROUPS 只解析一次（既给 bot.groups 也给生效群判定）。
+  const botGroups = idSet("BOT_GROUPS");
+  const todayGirlGroups = idSet("TODAY_GIRL_GROUPS");
+  const todayGirlQuota = todayGirlQuotaGroups();
+  const todayGirlEffectiveGroups = effectiveTodayGirlGroups(todayGirlGroups, todayGirlQuota.overrides, botGroups);
+
   return {
     // 日志级别：debug/info/warn/error/silent。
     logLevel: str("LOG_LEVEL", "info"),
@@ -296,7 +360,7 @@ export function buildConfig() {
       // BOT_PERSONA_FILE 的原始路径（可空）；仅用于启动日志展示。
       personaFile,
       // 发言白名单：空集合 = 不在群里 / 私聊里说话。
-      groups: idSet("BOT_GROUPS"),
+      groups: botGroups,
       privateUsers: idSet("BOT_PRIVATE_USERS"),
       // 可以在私聊里发 /启动、/停止。
       adminUsers: idSet("BOT_ADMIN_USERS"),
@@ -596,8 +660,15 @@ export function buildConfig() {
     todayGirl: {
       // 总开关；改后需重启（RESTART_ONLY_KEYS）。
       enabled: bool("TODAY_GIRL_ENABLED", false),
-      // 生效群；空=回退 BOT_GROUPS（运行期读）。启动期必须 ⊆ BOT_GROUPS。
-      groups: idSet("TODAY_GIRL_GROUPS"),
+      // 生效群原始值（TODAY_GIRL_GROUPS）；空=交给 effectiveGroups 决定，不再直接回退 BOT_GROUPS。
+      groups: todayGirlGroups,
+      // 按群配额覆盖（TODAY_GIRL_<n>_GROUPS/QUOTA）；只覆盖配额，其它 TODAY_GIRL_* 仍全局；编号键热生效。
+      quotaOverrides: todayGirlQuota.overrides,
+      // 编号组硬错误文案（缺键/空值/全非法群号/同一群被两个编号组认领），由 validateConfig 处理。
+      quotaProblems: todayGirlQuota.problems,
+      // 实际生效群：TODAY_GIRL_GROUPS 非空则并上编号组群；为空且有编号组时只用编号组群
+      // （**不回退 BOT_GROUPS**，空串+编号组的决策）；两者都没有才回退 BOT_GROUPS。
+      effectiveGroups: todayGirlEffectiveGroups,
       // 切日点（Asia/Shanghai 的整点）：04:00 之前算前一天。改后需重启。
       dayStartHour: num("TODAY_GIRL_DAY_START_HOUR", 4),
       // 配额时段原始串（HH:MM-HH:MM:COUNT，逗号分隔）；config 层只原样带出，解析交给 parseQuota。

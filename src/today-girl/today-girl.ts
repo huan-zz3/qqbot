@@ -51,8 +51,9 @@ export type TodayGirlDeps = {
 export class TodayGirl {
   private readonly deps: TodayGirlDeps;
   private readonly inFlight = new Set<number>();
-  // parseQuota 的结果按原始串缓存：/重载 改了配额串才重新解析。
-  private quotaCache: { raw: string; slots: QuotaSlot[] } | undefined;
+  // parseQuota 结果按群缓存；签名（默认串 + 各群覆盖）变化即重建，语义同旧的「配额串变了才重新解析」。
+  private quotaCache = new Map<string, QuotaSlot[]>();
+  private quotaSignature = "";
   // 配额耗尽提示去重：每个「群 × 时段」只提示一次，之后静默（键 `${groupId}:${slot.startMinute}`）。
   private quotaWarned = new Set<string>();
 
@@ -80,11 +81,10 @@ export class TodayGirl {
     void this.run(event);
   }
 
-  /** 该群是否启用今日女友（生效群现读：/重载 会整体替换 Set）。 */
+  /** 该群是否启用今日女友（生效群现读：/重载 会整体替换 effectiveGroups 与配额表）。 */
   activeIn(groupId: number): boolean {
     if (!config.todayGirl.enabled) return false;
-    const groups = config.todayGirl.groups.size > 0 ? config.todayGirl.groups : config.bot.groups;
-    return groups.has(groupId);
+    return config.todayGirl.effectiveGroups.has(groupId);
   }
 
   /** 给回复模型的「一日画像」行；无命中返回 []。 */
@@ -123,7 +123,7 @@ export class TodayGirl {
       // 日轮转会清零配额，耗尽提示也跟着失效。
       if (this.deps.archive.day() !== dayBefore) this.quotaWarned.clear();
 
-      const slots = this.slots();
+      const slots = this.slots(groupId);
       if (slots === undefined) return; // 已 warn（启动期已校验，这里是运行期兜底）
 
       const minute = shanghaiMinutes(now);
@@ -281,18 +281,38 @@ export class TodayGirl {
     }
   }
 
-  /** 解析并缓存配额时段；解析失败 warn 并返回 undefined（本次跳过）。 */
-  private slots(): QuotaSlot[] | undefined {
-    const raw = config.todayGirl.quota;
-    if (this.quotaCache && this.quotaCache.raw === raw) return this.quotaCache.slots;
-    try {
-      const slots = parseQuota(raw);
-      this.quotaCache = { raw, slots };
+  /** 该群的配额原始串：编号组覆盖优先，否则用默认 TODAY_GIRL_QUOTA。 */
+  private quotaRaw(groupId: number): string {
+    return config.todayGirl.quotaOverrides.get(groupId)?.quota ?? config.todayGirl.quota;
+  }
+
+  /** 配额缓存签名：默认串 + 覆盖项「群=配额」按群号升序（/重载 一改就失效）。 */
+  private quotaSignatureNow(): string {
+    const overrides = [...config.todayGirl.quotaOverrides.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([groupId, override]) => `${groupId}=${override.quota}`)
+      .join("\u0001");
+    return `${config.todayGirl.quota}\u0000${overrides}`;
+  }
+
+  /** 解析并缓存该群配额时段；解析失败 warn 并返回 undefined（本次跳过）。 */
+  private slots(groupId: number): QuotaSlot[] | undefined {
+    const signature = this.quotaSignatureNow();
+    if (signature !== this.quotaSignature) {
+      this.quotaSignature = signature;
+      this.quotaCache.clear();
       // 配额定义变了（/重载），旧的耗尽提示失效，按新配额重新提示。
       this.quotaWarned.clear();
+    }
+    const cached = this.quotaCache.get(String(groupId));
+    if (cached) return cached;
+    const raw = this.quotaRaw(groupId);
+    try {
+      const slots = parseQuota(raw);
+      this.quotaCache.set(String(groupId), slots);
       return slots;
     } catch (error) {
-      logger.warn("[today-girl] 配额解析失败，跳过", error);
+      logger.warn("[today-girl] 配额解析失败，跳过", `群=${groupId}`, error);
       return undefined;
     }
   }

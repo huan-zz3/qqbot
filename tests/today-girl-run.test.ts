@@ -15,8 +15,11 @@ import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
 
 process.env.TODAY_GIRL_ENABLED = "true";
-process.env.TODAY_GIRL_GROUPS = "101,102,103,104,105,106,107,108,109,110,111";
+process.env.TODAY_GIRL_GROUPS = "101,102,103,104,105,106,107,108,109,110,111,112,113";
 process.env.TODAY_GIRL_QUOTA = "08:00-12:00:1";
+// 编号组：#112 用 2 份配额，其余群走默认 1 份。
+process.env.TODAY_GIRL_1_GROUPS = "112";
+process.env.TODAY_GIRL_1_QUOTA = "08:00-12:00:2";
 process.env.TODAY_GIRL_STYLES = "s1";
 process.env.TODAY_GIRL_RECIPES = "photo";
 process.env.TODAY_GIRL_TEXT = "今日份的女友，只此一日～";
@@ -164,6 +167,8 @@ after(() => {
     "TODAY_GIRL_ENABLED",
     "TODAY_GIRL_GROUPS",
     "TODAY_GIRL_QUOTA",
+    "TODAY_GIRL_1_GROUPS",
+    "TODAY_GIRL_1_QUOTA",
     "TODAY_GIRL_STYLES",
     "TODAY_GIRL_RECIPES",
     "TODAY_GIRL_TEXT",
@@ -440,4 +445,36 @@ test("setSink 可后置接线：未接线时不投图", async (t) => {
   h.generator.handle(event({ group_id: 103, user_id: 10002 }));
   await flush();
   assert.equal(h.shadowCalls.length, 1);
+});
+
+// —— 按群配额覆盖（TODAY_GIRL_<n>_GROUPS / _QUOTA）——
+
+test("编号组覆盖：群 112 配额 2，两个不同的人各收到一条", async (t) => {
+  const h = harness(t);
+  h.generator.handle(event({ group_id: 112, user_id: 10001 }));
+  await flush();
+  assert.equal(h.sends.length, 1);
+
+  h.generator.handle(event({ group_id: 112, user_id: 10002 }));
+  await flush();
+  assert.equal(h.sends.length, 2);
+  assert.equal(h.archive.has(10001), true);
+  assert.equal(h.archive.has(10002), true);
+});
+
+test("默认配额不受覆盖影响：群 113 仍是 1，第二个人不发", async (t) => {
+  const h = harness(t);
+  h.generator.handle(event({ group_id: 113, user_id: 10001 }));
+  await flush();
+  assert.equal(h.sends.length, 1);
+
+  h.generator.handle(event({ group_id: 113, user_id: 10002 }));
+  await flush();
+  assert.equal(h.sends.length, 1);
+  assert.equal(h.archive.has(10002), false);
+});
+
+test("编号组的群进入生效群", () => {
+  assert.equal(config.todayGirl.effectiveGroups.has(112), true);
+  assert.equal(config.todayGirl.effectiveGroups.has(113), true);
 });

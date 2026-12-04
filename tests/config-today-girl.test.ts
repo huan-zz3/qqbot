@@ -17,7 +17,7 @@ process.env.DEEPSEEK_API_KEY = "test-key";
 process.env.IMAGES_ENABLED = "false";
 process.env.STICKERS_ENABLED = "false";
 
-const { buildConfig, MEDIA_WAIT_MS } = await import("../src/config.js");
+const { buildConfig, configBuildMeta, MEDIA_WAIT_MS } = await import("../src/config.js");
 const { validateConfig } = await import("../src/config-validate.js");
 const { isRestartOnly } = await import("../src/config-reload.js");
 
@@ -35,6 +35,20 @@ function reset(): void {
 function enableGen(): void {
   process.env.GEN_ENABLED = "true";
   process.env.GEN_API_BASE_URL = "http://127.0.0.1:1";
+}
+
+/** 启用今日女友的最小合法底座：默认配额合法 + GEN 配齐 + 三个 BOT_GROUPS。 */
+function enabledReady(botGroups = "100,200,300"): void {
+  reset();
+  enableGen();
+  process.env.BOT_GROUPS = botGroups;
+  process.env.TODAY_GIRL_ENABLED = "true";
+  process.env.TODAY_GIRL_QUOTA = "04:00-24:00:1";
+}
+
+/** 校验并返回错误列表；调用方用 .some 断言文案。 */
+function todayGirlErrors(): string[] {
+  return validateConfig(buildConfig(), MEDIA_WAIT_MS);
 }
 
 test("默认值：关闭、04 点切日、recipes=[photo]、默认文案与路径", () => {
@@ -169,4 +183,128 @@ test("RESTART_ONLY：开关/切日点/目录需重启，文案与其它 TODAY_GI
   assert.equal(isRestartOnly("TODAY_GIRL_TEXT"), false);
   assert.equal(isRestartOnly("TODAY_GIRL_GROUPS"), false);
   assert.equal(isRestartOnly("TODAY_GIRL_QUOTA"), false);
+});
+
+// —— 按群配额（TODAY_GIRL_<n>_GROUPS / TODAY_GIRL_<n>_QUOTA）——
+
+test("编号组：只给 _1_GROUPS/_1_QUOTA 时覆盖该群配额，未配 TODAY_GIRL_GROUPS 不回退 BOT_GROUPS", () => {
+  reset();
+  enableGen();
+  process.env.BOT_GROUPS = "100,200,300";
+  process.env.TODAY_GIRL_ENABLED = "true";
+  process.env.TODAY_GIRL_QUOTA = "04:00-24:00:1";
+  process.env.TODAY_GIRL_1_GROUPS = "300";
+  process.env.TODAY_GIRL_1_QUOTA = "08:00-12:00:1";
+  const cfg = buildConfig();
+
+  const override = cfg.todayGirl.quotaOverrides.get(300);
+  assert.ok(override, "群 300 应有配额覆盖");
+  assert.equal(override.quota, "08:00-12:00:1");
+  assert.equal(override.source, "#1");
+  // TODAY_GIRL_GROUPS 为空 + 有编号组 → 只用编号组群，不含 100/200。
+  assert.deepEqual([...cfg.todayGirl.effectiveGroups].sort((a, b) => a - b), [300]);
+
+  const errors = validateConfig(cfg, MEDIA_WAIT_MS);
+  assert.deepEqual(errors.filter((line) => line.includes("TODAY_GIRL")), []);
+});
+
+test("编号组：TODAY_GIRL_GROUPS 非空时与编号组群取并集", () => {
+  reset();
+  process.env.TODAY_GIRL_GROUPS = "100";
+  process.env.TODAY_GIRL_1_GROUPS = "300";
+  process.env.TODAY_GIRL_1_QUOTA = "08:00-12:00:1";
+  const cfg = buildConfig();
+  assert.deepEqual([...cfg.todayGirl.effectiveGroups].sort((a, b) => a - b), [100, 300]);
+});
+
+test("编号组：无编号组且 TODAY_GIRL_GROUPS 为空时 effectiveGroups 回退 BOT_GROUPS", () => {
+  reset();
+  const cfg = buildConfig();
+  assert.deepEqual([...cfg.todayGirl.effectiveGroups].sort((a, b) => a - b), [100, 200]);
+});
+
+test("编号组缺 _1_QUOTA 判错", () => {
+  enabledReady();
+  process.env.TODAY_GIRL_1_GROUPS = "300";
+  const errors = todayGirlErrors();
+  assert.ok(errors.some((line) => line.includes("TODAY_GIRL_1_QUOTA")), errors.join(" | "));
+});
+
+test("编号组缺 _1_GROUPS 判错", () => {
+  enabledReady();
+  process.env.TODAY_GIRL_1_QUOTA = "08:00-12:00:1";
+  const errors = todayGirlErrors();
+  assert.ok(errors.some((line) => line.includes("TODAY_GIRL_1_GROUPS")), errors.join(" | "));
+});
+
+test("编号组 _1_GROUPS 键存在但全非法（abc）判错，不只 warn", () => {
+  enabledReady();
+  process.env.TODAY_GIRL_1_GROUPS = "abc";
+  process.env.TODAY_GIRL_1_QUOTA = "04:00-24:00:1";
+  const errors = todayGirlErrors();
+  assert.ok(errors.some((line) => line.includes("TODAY_GIRL_1_GROUPS")), errors.join(" | "));
+});
+
+test("编号组 _1_QUOTA 全段 count=0 判错并提示 count>0", () => {
+  enabledReady();
+  process.env.TODAY_GIRL_1_GROUPS = "300";
+  process.env.TODAY_GIRL_1_QUOTA = "08:00-12:00:0";
+  const errors = todayGirlErrors();
+  assert.ok(
+    errors.some((line) => line.includes("TODAY_GIRL_1_QUOTA") && line.includes("count>0")),
+    errors.join(" | "),
+  );
+});
+
+test("编号组 _1_QUOTA 语法非法（99:00-99:99:1）判错", () => {
+  enabledReady();
+  process.env.TODAY_GIRL_1_GROUPS = "300";
+  process.env.TODAY_GIRL_1_QUOTA = "99:00-99:99:1";
+  const errors = todayGirlErrors();
+  assert.ok(errors.some((line) => line.includes("TODAY_GIRL_1_QUOTA")), errors.join(" | "));
+});
+
+test("编号组 _1_GROUPS 的群不在 BOT_GROUPS 内判错（带来源键名与群号）", () => {
+  enabledReady();
+  process.env.TODAY_GIRL_1_GROUPS = "999";
+  process.env.TODAY_GIRL_1_QUOTA = "04:00-24:00:1";
+  const errors = todayGirlErrors();
+  assert.ok(
+    errors.some((line) => line.includes("TODAY_GIRL_1_GROUPS") && line.includes("999")),
+    errors.join(" | "),
+  );
+});
+
+test("同一群被两个编号组认领判错，文案同时点名 #1 与 #2", () => {
+  enabledReady();
+  process.env.TODAY_GIRL_1_GROUPS = "300";
+  process.env.TODAY_GIRL_1_QUOTA = "04:00-24:00:1";
+  process.env.TODAY_GIRL_2_GROUPS = "300";
+  process.env.TODAY_GIRL_2_QUOTA = "04:00-24:00:2";
+  const errors = todayGirlErrors();
+  assert.ok(
+    errors.some((line) => line.includes("#1") && line.includes("#2")),
+    errors.join(" | "),
+  );
+});
+
+test("RESTART_ONLY：编号组的 GROUPS/QUOTA 热生效", () => {
+  assert.equal(isRestartOnly("TODAY_GIRL_1_GROUPS"), false);
+  assert.equal(isRestartOnly("TODAY_GIRL_1_QUOTA"), false);
+});
+
+test("禁用时编号组配坏也不抛错、不报错，且两个键仍算已使用（/重载 不报 unknown）", () => {
+  reset();
+  process.env.TODAY_GIRL_ENABLED = "false";
+  process.env.TODAY_GIRL_1_GROUPS = "abc";
+  process.env.TODAY_GIRL_1_QUOTA = "bad";
+  assert.doesNotThrow(() => buildConfig());
+
+  const cfg = buildConfig();
+  const errors = validateConfig(cfg, MEDIA_WAIT_MS);
+  assert.deepEqual(errors.filter((line) => line.includes("TODAY_GIRL")), []);
+
+  const used = configBuildMeta().usedKeys;
+  assert.ok(used.has("TODAY_GIRL_1_GROUPS"), "编号组 GROUPS 键应记入 usedKeys");
+  assert.ok(used.has("TODAY_GIRL_1_QUOTA"), "编号组 QUOTA 键应记入 usedKeys");
 });

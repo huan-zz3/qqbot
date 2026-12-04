@@ -12,7 +12,7 @@
 4. 出图（现有 `gen/client.ts` 全局串行队列，无参考图）→ 群里发一条 `[原生 @ 发言人, " ", TODAY_GIRL_TEXT, 图片(base64)]`。
 5. 记当日档案（文字，不落图片）。本批发言人里有当日档案的人，其档案进入**回复模型**上下文（不进 decider、不进记忆）。
 
-配额：**每群 × 时间段** 各自限额（各群数额相同，由 `.env` 自定义时间段与配额）。配额耗尽则该群该时段不再发放；未建档的人在其他群/时段仍可触发。
+配额：**每群 × 时间段** 各自限额（默认各群相同，由 `TODAY_GIRL_QUOTA` 定义；`TODAY_GIRL_<n>_GROUPS` / `TODAY_GIRL_<n>_QUOTA` 可给个别群换独立配额，见 §9）。配额耗尽则该群该时段不再发放；未建档的人在其他群/时段仍可触发。
 
 「日」= `Asia/Shanghai`，`TODAY_GIRL_DAY_START_HOUR`（默认 4）为切日点：04:00 之前算前一天。
 
@@ -160,9 +160,11 @@ export function parseQuota(raw: string): QuotaSlot[];   // "08:00-12:00:3,12:00-
 | 变量 | 默认 | 热生效 | 说明 |
 | --- | --- | --- | --- |
 | `TODAY_GIRL_ENABLED` | false | 重启 | 总开关（组件实例启动期创建） |
-| `TODAY_GIRL_GROUPS` | 空 | 热 | 生效群；空=回退 `BOT_GROUPS`；启动期必须 ⊆ `BOT_GROUPS` |
+| `TODAY_GIRL_GROUPS` | 空 | 热 | 生效群；与编号组群取并集；空且无编号组时回退 `BOT_GROUPS`；启动期必须 ⊆ `BOT_GROUPS` |
+| `TODAY_GIRL_<n>_GROUPS` | 空 | 热 | 编号组（可跳号、按编号升序）的群号；与 `TODAY_GIRL_<n>_QUOTA` 成对；只覆盖配额 |
+| `TODAY_GIRL_<n>_QUOTA` | 空 | 热 | 该编号组群的配额；未覆盖的群用 `TODAY_GIRL_QUOTA` |
 | `TODAY_GIRL_DAY_START_HOUR` | 4 | 重启 | 切日点（整数 0–23） |
-| `TODAY_GIRL_QUOTA` | 空 | 热 | `HH:MM-HH:MM:COUNT` 逗号分隔；启用时必填且至少一个 count>0 |
+| `TODAY_GIRL_QUOTA` | 空 | 热 | 默认配额 `HH:MM-HH:MM:COUNT` 逗号分隔；启用时必填且至少一个 count>0 |
 | `TODAY_GIRL_STYLES` | 空 | 热 | 风格名列表（`list()`，逗号/空白）；空→`GEN_DEFAULT_STYLE`→风格库首项；每次随机取一 |
 | `TODAY_GIRL_RECIPES` | `photo` | 热 | 配方列表（`list()`）；每次随机取一 |
 | `TODAY_GIRL_TEXT` | 今日份的女友，只此一日～ | 热 | 配文；trim 空则只发图 |
@@ -174,13 +176,14 @@ export function parseQuota(raw: string): QuotaSlot[];   // "08:00-12:00:3,12:00-
 
 均为「相对 cwd」。
 
-运行期口径（`TODAY_GIRL_GROUPS` 每消息现读）：解析为空 → 回退 `BOT_GROUPS`。**「含 `BOT_GROUPS` 外的项就取交集并 warn」不实现**：启动与 `/重载` 都直接拒绝（`config-validate` 报错），运行期不可能出现越界项，再加一条不可达分支没有意义。原始字符串未变时缓存解析结果。
+运行期口径：生效群由 `config.todayGirl.effectiveGroups` 现读（`buildConfig` 里的 `effectiveTodayGirlGroups` 派生）：`TODAY_GIRL_GROUPS` 非空则并上编号组群；为空且有编号组时**只用编号组群、不回退 `BOT_GROUPS`**；两者都空才回退。**「含 `BOT_GROUPS` 外的项就取交集并 warn」不实现**：启动与 `/重载` 都直接拒绝（`config-validate` 报错），运行期不可能出现越界项，再加一条不可达分支没有意义。配额按群解析（覆盖 ?? 默认），`TodayGirl.slots(groupId)` 的缓存按签名（默认串 + 各群覆盖）失效。
 
 ## 10. 校验（`config-validate.ts` + `index.ts`）
 
 `TODAY_GIRL_ENABLED=true` 时全部满足才启动，否则 `exit(1)`（沿用项目「不静默失效」）：
 - `GEN_ENABLED=true`（复用生图后端与风格库）。
 - `TODAY_GIRL_QUOTA` 解析成功、至少一个 count>0。
+- 编号组：`_GROUPS` 与 `_QUOTA` 都非空且 `_GROUPS` 至少一个合法群号；`_QUOTA` 解析成功且至少一个 count>0；群在 `BOT_GROUPS` 内；同一群不能被两个编号组认领。任一不满足即错误（`config.todayGirl.quotaProblems` → `validateConfig`），覆盖默认组不算冲突。
 - `TODAY_GIRL_STYLES` 每项都在风格库；`TODAY_GIRL_RECIPES` 每项在 `recipes()` 内。
 - 生效群（回退后）非空，且 ⊆ `BOT_GROUPS`。
 - `TODAY_GIRL_DAY_START_HOUR` 为 0–23 整数；`TODAY_GIRL_NOTE_MAX_CHARS > 0`。

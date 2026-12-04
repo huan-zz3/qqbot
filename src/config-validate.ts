@@ -13,6 +13,7 @@
 import { VOICE_EMOTIONS } from "./chat/voice.js";
 import { PROVIDERS, reasoningLevelsFor, resolveLlm } from "./llm/providers.js";
 import type { Config } from "./config.js";
+import { parseQuota } from "./today-girl/quota.js";
 
 /** 校验纯配置项，返回全部错误（空数组即通过）。 */
 export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
@@ -108,14 +109,34 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
     }
   }
 
-  // 今日女友：启用时形状必须自洽。风格库存在性 / 配额语法 / 标签库装载都依赖文件系统，
-  // 留在 index.ts 启动期（本函数不 import gen/tags.js，也不解析 TODAY_GIRL_QUOTA）。
+  // 今日女友：启用时形状必须自洽。风格库存在性 / 标签库装载都依赖文件系统，留在 index.ts 启动期；
+  // 配额语法（含 TODAY_GIRL_<n>_QUOTA 覆盖）在这里校验。
   if (cfg.todayGirl.enabled) {
+    // 编号组缺键/空值/全非法群号/重复认领的硬错误（来自 config.ts）。
+    errors.push(...cfg.todayGirl.quotaProblems);
     if (!cfg.gen.enabled) {
       errors.push("TODAY_GIRL_ENABLED=true 但 GEN_ENABLED=false（今日女友复用生图后端）");
     }
     if (!cfg.todayGirl.quota) {
       errors.push("TODAY_GIRL_ENABLED=true 但缺少 TODAY_GIRL_QUOTA");
+    }
+    // 非空才解析，避免与「配额为空」重复报错；成功但无 count>0 同样拒绝。
+    const checkQuota = (label: string, raw: string): void => {
+      if (!raw) return;
+      let slots: ReturnType<typeof parseQuota>;
+      try {
+        slots = parseQuota(raw);
+      } catch (error) {
+        errors.push(`${label} 解析失败：${(error as Error).message}`);
+        return;
+      }
+      if (!slots.some((slot) => slot.count > 0)) {
+        errors.push(`${label} 至少要有一个 count>0 的时段（当前 ${JSON.stringify(raw)}）`);
+      }
+    };
+    checkQuota("TODAY_GIRL_QUOTA", cfg.todayGirl.quota);
+    for (const [groupId, override] of cfg.todayGirl.quotaOverrides) {
+      checkQuota(`TODAY_GIRL_${override.source.slice(1)}_QUOTA（群 ${groupId}）`, override.quota);
     }
     if (!Number.isInteger(cfg.todayGirl.dayStartHour) || cfg.todayGirl.dayStartHour < 0 || cfg.todayGirl.dayStartHour > 23) {
       errors.push(
@@ -134,16 +155,18 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
         `TODAY_GIRL_RECIPES 只能是 ${recipes.join("/")}（当前含非法值 ${badRecipes.join("、")}）`,
       );
     }
-    // 生效群：TODAY_GIRL_GROUPS 为空时回退 BOT_GROUPS（与强制回复组同口径）。
-    const groups = cfg.todayGirl.groups.size > 0 ? cfg.todayGirl.groups : cfg.bot.groups;
+    // 生效群：由 config.ts 的 effectiveTodayGirlGroups 决定（空 TODAY_GIRL_GROUPS + 编号组不回退 BOT_GROUPS）。
+    const groups = cfg.todayGirl.effectiveGroups;
     if (groups.size === 0) {
       errors.push(
-        "TODAY_GIRL_ENABLED=true 但未配置任何生效群（TODAY_GIRL_GROUPS 为空且 BOT_GROUPS 也为空）",
+        "TODAY_GIRL_ENABLED=true 但未配置任何生效群（TODAY_GIRL_GROUPS 与编号组都为空且 BOT_GROUPS 也为空）",
       );
     }
-    const outsiders = [...groups].filter((id) => !cfg.bot.groups.has(id));
-    if (outsiders.length > 0) {
-      errors.push(`TODAY_GIRL_GROUPS 的群 ${outsiders.join(",")} 不在 BOT_GROUPS 内`);
+    for (const id of groups) {
+      if (cfg.bot.groups.has(id)) continue;
+      const override = cfg.todayGirl.quotaOverrides.get(id);
+      const source = override ? `TODAY_GIRL_${override.source.slice(1)}_GROUPS` : "TODAY_GIRL_GROUPS";
+      errors.push(`${source} 的群 ${id} 不在 BOT_GROUPS 内`);
     }
   }
 

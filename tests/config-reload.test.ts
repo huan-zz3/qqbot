@@ -188,3 +188,73 @@ test("a numeric GEN_OUTPUT_COMPRESSION reloads without errors", () => {
   assert.equal(config.gen.outputCompression, "80");
   assert.ok(!result.unknown.includes("GEN_OUTPUT_COMPRESSION"));
 });
+
+// —— 今日女友按群配额（TODAY_GIRL_<n>_GROUPS / _QUOTA）热生效 ——
+
+// 启用今日女友的最小完整 env：默认配额合法 + GEN 配齐 + 编号组 #1 覆盖群 300。
+const TG_READY = [
+  "BOT_GROUPS=100,200,300",
+  "TODAY_GIRL_ENABLED=true",
+  "GEN_ENABLED=true",
+  "GEN_API_BASE_URL=http://127.0.0.1:1",
+  "TODAY_GIRL_QUOTA=04:00-24:00:1",
+  "TODAY_GIRL_1_GROUPS=300",
+  "TODAY_GIRL_1_QUOTA=08:00-12:00:2",
+];
+
+test("today-girl numbered quota keys take effect immediately (not restartOnly)", () => {
+  const result = reloadConfig(envFile(TG_READY));
+  assert.equal(config.todayGirl.quotaOverrides.get(300)?.quota, "08:00-12:00:2");
+  assert.equal(config.todayGirl.quotaOverrides.get(300)?.source, "#1");
+  assert.equal(config.todayGirl.effectiveGroups.has(300), true);
+  assert.ok(result.changed.includes("TODAY_GIRL_1_GROUPS"), result.changed.join(" | "));
+  assert.ok(result.changed.includes("TODAY_GIRL_1_QUOTA"), result.changed.join(" | "));
+  assert.ok(!result.restartOnly.includes("TODAY_GIRL_1_GROUPS"), result.restartOnly.join(" | "));
+  assert.ok(!result.restartOnly.includes("TODAY_GIRL_1_QUOTA"), result.restartOnly.join(" | "));
+});
+
+test("an invalid numbered quota rejects the whole reload and keeps the old override", () => {
+  reloadConfig(envFile(TG_READY));
+  assert.equal(config.todayGirl.quotaOverrides.get(300)?.quota, "08:00-12:00:2");
+
+  const errors = expectReloadError(() =>
+    reloadConfig(
+      envFile([
+        "BOT_GROUPS=100,200,300",
+        "TODAY_GIRL_ENABLED=true",
+        "GEN_ENABLED=true",
+        "GEN_API_BASE_URL=http://127.0.0.1:1",
+        "TODAY_GIRL_QUOTA=04:00-24:00:1",
+        "TODAY_GIRL_1_GROUPS=300",
+        "TODAY_GIRL_1_QUOTA=08:00-12:00:0",
+      ]),
+    ),
+  );
+  assert.ok(errors.some((line) => line.includes("TODAY_GIRL_1_QUOTA")), errors.join(" | "));
+  // 整批拒绝：config 仍指向旧的合法覆盖。
+  assert.equal(config.todayGirl.quotaOverrides.get(300)?.quota, "08:00-12:00:2");
+});
+
+test("removing the numbered keys falls back to the default quota and group list", () => {
+  reloadConfig(envFile(TG_READY));
+  assert.equal(config.todayGirl.quotaOverrides.size, 1);
+
+  const result = reloadConfig(
+    envFile([
+      "BOT_GROUPS=100,200",
+      "TODAY_GIRL_ENABLED=true",
+      "GEN_ENABLED=true",
+      "GEN_API_BASE_URL=http://127.0.0.1:1",
+      "TODAY_GIRL_GROUPS=200",
+      "TODAY_GIRL_QUOTA=04:00-24:00:1",
+    ]),
+  );
+  assert.equal(config.todayGirl.quotaOverrides.size, 0);
+  assert.ok(result.changed.includes("TODAY_GIRL_1_GROUPS"), result.changed.join(" | "));
+  assert.equal(config.todayGirl.effectiveGroups.has(200), true);
+  assert.equal(config.todayGirl.effectiveGroups.has(300), false);
+
+  // 收尾：关掉今日女友，避免污染后续用例。
+  reloadConfig(envFile(["TODAY_GIRL_ENABLED=false"]));
+  assert.equal(config.todayGirl.enabled, false);
+});

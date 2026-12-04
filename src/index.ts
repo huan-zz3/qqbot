@@ -344,6 +344,16 @@ async function main(): Promise<void> {
       logger.error(`TODAY_GIRL_QUOTA 至少要有一个 count>0 的时段（当前 ${JSON.stringify(config.todayGirl.quota)}）`);
       process.exit(1);
     }
+    // 编号组配额再解析一遍供逐群日志；validateConfig 已挡非法，这里兜底（不吞异常）。
+    const overrideSlots = new Map<number, ReturnType<typeof parseQuota>>();
+    for (const [groupId, override] of config.todayGirl.quotaOverrides) {
+      try {
+        overrideSlots.set(groupId, parseQuota(override.quota));
+      } catch (error) {
+        logger.error(`TODAY_GIRL_${override.source.slice(1)}_QUOTA 解析失败：${(error as Error).message}`);
+        process.exit(1);
+      }
+    }
     const styleNames = imageGen.styles.names();
     const badStyles = config.todayGirl.styles.filter((name) => !styleNames.includes(name));
     if (badStyles.length > 0) {
@@ -368,9 +378,9 @@ async function main(): Promise<void> {
       );
       process.exit(1);
     }
-    const tgGroups = config.todayGirl.groups.size > 0 ? config.todayGirl.groups : config.bot.groups;
+    const tgGroups = config.todayGirl.effectiveGroups;
     if (tgGroups.size === 0) {
-      logger.error("TODAY_GIRL_ENABLED=true 但没有任何生效群（TODAY_GIRL_GROUPS 与 BOT_GROUPS 都为空）");
+      logger.error("TODAY_GIRL_ENABLED=true 但没有任何生效群（TODAY_GIRL_GROUPS 与编号组都为空且 BOT_GROUPS 也为空）");
       process.exit(1);
     }
     let archive: ReturnType<typeof openArchive>;
@@ -381,10 +391,23 @@ async function main(): Promise<void> {
       logger.error(`TODAY_GIRL_DAY_START_HOUR=${config.todayGirl.dayStartHour} 无法计算日切：${(error as Error).message}`);
       process.exit(1);
     }
+    // 空 TODAY_GIRL_GROUPS + 有编号组：按需求不回退 BOT_GROUPS，明显标记一次。
+    if (config.todayGirl.groups.size === 0 && config.todayGirl.quotaOverrides.size > 0) {
+      logger.info("[config] 今日女友：TODAY_GIRL_GROUPS 为空且已配置编号组，不回退 BOT_GROUPS（仅启用编号组列出的群）");
+    }
     todayGirl = new TodayGirl({ client, power, imageGen, tags, archive });
     // 风格数：TODAY_GIRL_STYLES 为空时运行期回退默认风格（GEN_DEFAULT_STYLE 或风格库首项），记 1。
     const styleCount = config.todayGirl.styles.length > 0 ? config.todayGirl.styles.length : 1;
-    todayGirlLog = `on(${tgGroups.size}群[${[...tgGroups].join(",")}], slots=${slots.length}, styles=${styleCount}, recipes=${recipes.join("/")}, tag_recipes=${recipes.length}, dir=${config.todayGirl.dir})`;
+    // 逐群标配额来源：群号升序，n时段 = 该群配额解析出的时段数。
+    const groupLog = [...tgGroups]
+      .sort((a, b) => a - b)
+      .map((id) => {
+        const override = config.todayGirl.quotaOverrides.get(id);
+        const groupSlots = override ? (overrideSlots.get(id) ?? []) : slots;
+        return `${id}@${groupSlots.length}时段(${override ? override.source : "默认"})`;
+      })
+      .join(",");
+    todayGirlLog = `on(${tgGroups.size}群[${groupLog}], default_slots=${slots.length}, styles=${styleCount}, recipes=${recipes.join("/")}, tag_recipes=${recipes.length}, dir=${config.todayGirl.dir})`;
   }
   runtime = new ChatRuntime({
     client,
