@@ -118,6 +118,47 @@ test("详情节点：分组前缀 · 序号 · 标题（meta），摘要优先�
   ]);
 });
 
+test("标题译名：渲染为「原名（译名）」，缺失或同原名时不加括号", () => {
+  const withZh = composeReport(
+    [
+      {
+        title: "Steam 热榜",
+        status: "ok",
+        entries: [entry({ title: "Grind Tweaks", titleZh: "打磨调整", meta: "28 订阅", url: "https://a" })],
+      },
+    ],
+    { date },
+  );
+  assert.ok(withZh.summary.includes("1. Grind Tweaks（打磨调整）"));
+  assert.equal(withZh.details[0], "Steam 热榜 · 1. Grind Tweaks（打磨调整）（28 订阅）\nhttps://a");
+
+  const emptyZh = composeReport(
+    [
+      {
+        title: "Steam 热榜",
+        status: "ok",
+        entries: [entry({ title: "Grind Tweaks", titleZh: "", url: "https://b" })],
+      },
+    ],
+    { date },
+  );
+  assert.ok(emptyZh.summary.includes("1. Grind Tweaks"));
+  assert.ok(!emptyZh.summary.includes("Grind Tweaks（"));
+  assert.equal(emptyZh.details[0], "Steam 热榜 · 1. Grind Tweaks\nhttps://b");
+
+  const sameZh = composeReport(
+    [
+      {
+        title: "Steam 热榜",
+        status: "ok",
+        entries: [entry({ title: "Grind Tweaks", titleZh: "Grind Tweaks", url: "https://c" })],
+      },
+    ],
+    { date },
+  );
+  assert.equal(sameZh.details[0], "Steam 热榜 · 1. Grind Tweaks\nhttps://c");
+});
+
 test("详情摘要优先于 hover；缺摘要时回退 hover 截 40 字", () => {
   const digest = composeReport(
     [

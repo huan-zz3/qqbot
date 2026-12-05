@@ -13,6 +13,8 @@ export type SectionStatus = "ok" | "failed" | "empty" | "none";
 export type DigestEntry = {
   /** 条目标题（不含订阅/版本） */
   title: string;
+  /** 模型给出的标题中文译名；缺失时只显示原名 */
+  titleZh?: string;
   /** 目录与详情里跟在标题后的括号内容，如「28 订阅」/「v5.5.5」 */
   meta?: string;
   /** 模型写的中文摘要 */
@@ -60,12 +62,20 @@ function hasContent(section: DigestSection): boolean {
   return section.status === "failed" || (section.status === "ok" && section.entries.length > 0);
 }
 
+/** 标题显示为「英文原名（中文译名）」；译名缺失或与原名相同时只显示原名。 */
+function displayTitle(entry: DigestEntry): string {
+  const title = cleanInline(entry.title);
+  const zh = entry.titleZh ? cleanInline(entry.titleZh) : "";
+  if (!zh || zh === title) return title;
+  return `${title}（${zh}）`;
+}
+
 function summaryBlock(section: DigestSection): string[] {
   const heading = `▍${cleanInline(section.title)}`;
   if (section.status === "failed") return [`${heading}（获取失败）`];
   const lines = [`${heading}（${section.entries.length}）`];
   section.entries.forEach((entry, index) => {
-    lines.push(`${index + 1}. ${cleanInline(entry.title)}`);
+    lines.push(`${index + 1}. ${displayTitle(entry)}`);
   });
   return lines;
 }
@@ -77,7 +87,7 @@ function detailBlock(section: DigestSection): string {
 
 function detailEntry(section: DigestSection, entry: DigestEntry, index: number): string {
   const meta = entry.meta ? `（${cleanInline(entry.meta)}）` : "";
-  const lines = [`${cleanInline(section.title)} · ${index + 1}. ${cleanInline(entry.title)}${meta}`];
+  const lines = [`${cleanInline(section.title)} · ${index + 1}. ${displayTitle(entry)}${meta}`];
   const summary = summaryText(entry.summary, entry.hover);
   if (summary) lines.push(summary);
   lines.push(entry.url.trim());

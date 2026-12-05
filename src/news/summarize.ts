@@ -10,8 +10,13 @@ import { completeChat } from "../llm/chat.js";
 import { logger } from "../logger.js";
 import { buildSummaryMessages, cleanInline, cut, type SummaryInput } from "./prompt.js";
 
-/** 校验后的摘要结果；items 的键是 1 基条目编号。 */
-export type SummarizeResult = { intro: string; items: Map<number, string> };
+/** 校验后的摘要结果；items/titles 的键是 1 基条目编号。 */
+export type SummarizeResult = {
+  intro: string;
+  items: Map<number, string>;
+  /** 标题的中文译名；缺省表示该条没有译名 */
+  titles: Map<number, string>;
+};
 
 /** 兼容模型偶尔套一层 Markdown 围栏的情况。 */
 function stripFence(content: string): string {
@@ -69,11 +74,16 @@ export async function summarize(
   }
   const intro = typeof raw.intro === "string" ? cut(cleanInline(raw.intro), 120) : "";
   const summaries = new Map<number, string>();
+  const titles = new Map<number, string>();
   for (const entry of raw.items) {
     if (typeof entry !== "object" || entry === null) continue;
-    const item = entry as { i?: unknown; s?: unknown };
+    const item = entry as { i?: unknown; t?: unknown; s?: unknown };
     const index = item.i;
     if (typeof index !== "number" || !Number.isInteger(index) || index < 1 || index > items.length) continue;
+    if (typeof item.t === "string") {
+      const titleZh = cut(cleanInline(item.t), 40);
+      if (titleZh && !titles.has(index)) titles.set(index, titleZh);
+    }
     if (typeof item.s !== "string") continue;
     const summary = cut(cleanInline(item.s), 80);
     if (!summary || summaries.has(index)) continue;
@@ -83,5 +93,5 @@ export async function summarize(
     logger.warn("[news] 摘要模型没有产出任何有效条目，退回纯列表");
     return undefined;
   }
-  return { intro, items: summaries };
+  return { intro, items: summaries, titles };
 }

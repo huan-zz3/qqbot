@@ -84,6 +84,7 @@ export async function runTrack(deps: TrackDeps): Promise<NewsRunResult> {
 
   const entries: DigestEntry[] = changes.map((change, index) => ({
     title: change.item.title,
+    titleZh: summary?.titles.get(index + 1),
     meta: change.item.extra.info,
     summary: summary?.items.get(index + 1),
     hover: summary ? change.item.extra.hover : undefined,

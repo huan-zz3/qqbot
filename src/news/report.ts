@@ -122,6 +122,7 @@ export async function runReport(deps: ReportDeps): Promise<NewsRunResult> {
 
   const trendingEntries: DigestEntry[] = ranked.map((entry, index) => ({
     title: entry.item.title,
+    titleZh: summary?.titles.get(index + 1),
     meta: subscriptionText(entry.item.extra.info),
     summary: summary?.items.get(index + 1),
     hover: summary ? entry.item.extra.hover : undefined,
@@ -129,6 +130,7 @@ export async function runReport(deps: ReportDeps): Promise<NewsRunResult> {
   }));
   const updateEntries: DigestEntry[] = updateItems.map((item, index) => ({
     title: item.title,
+    titleZh: summary?.titles.get(ranked.length + index + 1),
     meta: versionText(item.extra.info),
     summary: summary?.items.get(ranked.length + index + 1),
     hover: summary ? item.extra.hover : undefined,
