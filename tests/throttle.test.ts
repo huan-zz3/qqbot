@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { sendGapMs } from "../src/napcat/throttle.js";
+import { sendGapMs } from "../src/onebot/throttle.js";
 
 // jitter=0 时无论随机数取什么，结果恒等于基础间隔。
 test("jitter 为 0 时恒等于基础间隔", () => {

@@ -4,7 +4,8 @@
  *
  * 与其它模块的分工：
  * - 参考图来源：模型可见上下文窗口（runtime.reply() 的 records）里的两类图——
- *   ① 各条消息的 ChatRecord.media（群友发来的图片/表情包；mface 与无 url 的段不入内，由消息解析层填充），
+ *   ① 各条消息的 ChatRecord.media（群友发来的图片/表情包；NotRainMeow 下商城表情是 image+emoji_id，
+ *      可入内，gif 仍会被参考图下载拒绝；由消息解析层填充），
  *   ② bot 自己生成并发出过的 ChatRecord.generated（进程内存字节，含旁路模块写的影子记录）；
  *   上一批的图也在清单内，不限本批；
  * - 出图后端：gen/client.ts（全局排队，reserve/ahead/release/generate）；

@@ -4,7 +4,7 @@
 
 **decider 决定该不该说话，deepseek-flash 决定说什么。**
 
-一个跑在 [NapCat](https://github.com/NapNeko/NapCatQQ) 上的 QQ 群聊机器人：会看场合接话、会发表情包、会连发几条、会联网查资料，还记得你在私聊里说过的事。
+一个跑在 [NotRainMeow](https://git.snownative.dpdns.org/slowsnowwww/NotRainMeow)（OneBot v11）上的 QQ 群聊机器人：会看场合接话、会发表情包、会连发几条、会联网查资料，还记得你在私聊里说过的事。
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Node](https://img.shields.io/badge/Node-%E2%89%A522-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
@@ -33,7 +33,7 @@
 ## 工作原理
 
 ```
-NapCat ──WS──> 收消息 ──防抖合并──> decider 判断 ──是──> deepseek-flash 生成 ──> 分条发送 / 合并转发
+NotRainMeow ──WS──> 收消息 ──防抖合并──> decider 判断 ──是──> deepseek-flash 生成 ──> 分条发送 / 合并转发
                  │                   │                  │
                  ├─图片/表情包─> 识图   └─否─> 不发言       ├─needs_search > 0.1 ─> 挂上 MCP 搜索工具
                  └─@某人─> 查群名片                        └─提示词带上相关的人的长期记忆
@@ -56,38 +56,22 @@ NapCat ──WS──> 收消息 ──防抖合并──> decider 判断 ──
 ### 准备
 
 - Node.js ≥ 22、pnpm
-- 一个已登录的 NapCat（推荐 [NapCat-Docker](https://github.com/NapNeko/NapCat-Docker)）
+- 一个已登录的 NotRainMeow（本机 QQ NT 客户端 + WebUI；见下方接入）
 - [DeepSeek API key](https://platform.deepseek.com/)（回复模型）
 - [SiliconFlow API key](https://cloud.siliconflow.cn/)（图像识别，独立于回复模型；开图片识图、或表情包识别才需要，表情包只发送不识别时不需要）
 - [MiniMax API key](https://platform.minimax.cn/) 与一个音色 ID（语音合成，独立后端；`VOICE_ENABLED=true` 时必填）
 - [Perplexity API key](https://console.perplexity.ai)（decider，可选）
 
-### 1. 在 NapCat 里开 WebSocket 服务端
+### 1. 在 NotRainMeow 里开 OneBot WebSocket 服务端
 
-在 NapCat WebUI 的“网络配置”里新建一个 WebSocket 服务端，或者直接写进 `onebot11_<QQ号>.json`：
-
-```json
-{
-  "network": {
-    "websocketServers": [
-      {
-        "name": "qqbot",
-        "enable": true,
-        "host": "0.0.0.0",
-        "port": 3001,
-        "messagePostFormat": "array",
-        "reportSelfMessage": false,
-        "token": "换成一个随机字符串",
-        "enableForcePush": true,
-        "debug": false,
-        "heartInterval": 30000
-      }
-    ]
-  }
-}
-```
-
-端口不要暴露到公网；Docker 部署时映射成 `127.0.0.1:3001:3001`。
+1. 启动 NotRainMeow 并打开 WebUI（默认 `http://localhost:5099`），按引导接入本机 QQ NT 进程、登录账号。
+2. 在「连接 / OneBot」里新建一个 **WebSocket 服务端**：
+   - `host`：bot 与 NotRainMeow 同机填 `127.0.0.1`；跨机填 `0.0.0.0` 或本机 LAN IP，并只允许内网访问。
+   - `port`：`3001`（与 `ONEBOT_WS_URL` 一致）。
+   - `accessToken`：生成一个随机串，填进 bot 的 `ONEBOT_TOKEN`；NotRainMeow 默认会自动生成，直接复制即可。
+   - 消息格式保持默认的数组格式（`messageFormat: "array"`）；`reportSelfMessage` 保持 `false`（bot 不需要自发消息事件）。
+   - 心跳保持默认 30s 即可。
+3. 端口不要暴露到公网。
 
 ### 2. 安装配置
 
@@ -100,7 +84,8 @@ cp .env.example .env
 至少填这几项：
 
 ```ini
-NAPCAT_TOKEN=和 NapCat 里一致
+ONEBOT_WS_URL=ws://127.0.0.1:3001
+ONEBOT_TOKEN=和 NotRainMeow 里一致
 LLM_PROVIDER=deepseek
 DEEPSEEK_API_KEY=sk-...
 DECIDER_API_URL=https://api.perplexity.ai/v1/decisions
@@ -182,6 +167,8 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 
 **聊天压缩包联动**：群里 / 私聊里发来的压缩包在聊天记录里显示为 `[文件：文件名（大小）]`。回复批构建时，系统会把**本批发言人最近发来的 `.zip` / `.rar`**（最多 `FILES_MAX_FILES` 个）下载并解压到 `FILES_DIR/<会话>/u<发送者>-m<消息id>-<序号>/`，再把「目录 + 文件清单」写进回复提示词——模型据此知道有哪些文件，需要看内容时让 opencode 去读（解压目录会作为 ACP `additionalDirectories` 在 `session/new` 时声明，opencode 才能在仓库之外读到这些目录）。只认 zip/rar；图片、音视频、Office 文档、**松散文本文件**等一律不支持（请群友打包成压缩包再发）。解压按多编码**严格**解码：先嗅探 BOM（UTF-8 / UTF-16LE / UTF-16BE），无 BOM 再依次尝试 UTF-8 / GB18030 / Big5 / Shift_JIS / EUC-KR，取第一个成功；命中非 UTF-8 的文本文件**就地重写为 UTF-8** 并在清单里标注编码。安全：条目名净化（拒绝绝对路径 / `..` / 盘符 / 反斜杠越界）、加密与多卷包整包拒绝、条目数 / 单文件 / 解压总量限额、解压后查符号链接；失败或拒绝都写进清单由模型转告用户（不静默跳过）。清理：目录按 `FILES_KEEP_MS` 到期删除、磁盘超 `FILES_STORE_MAX_BYTES` 时删最旧，启动与每 `FILES_SWEEP_MS` 扫描一次，并清 `.tmp` 残留。`FILES_MATERIALIZE` 独立控制是否物料化（与 `OPENCODE_ENABLED` 解耦）；关掉即不下载任何压缩包。给模型的执行逻辑说明可经 `FILES_PROMPT`（解压成功/失败与失败要如实转告等）与 `FILES_READ_PROMPT`（怎么用 opencode 读解压目录，仅在挂了 opencode 时追加）覆盖，留空用内置默认；`.env.example` 里给出了示例定义。
 
+私聊文件走 NotRainMeow 的 `get_private_file_url`（需要 `file_id` + `file_hash`）；`file_hash` 缺失时该包按失败转告，不会静默跳过。
+
 ### 远程 Agent 客户端（可选）
 
 群友不方便打包日志时，让他运行这个 Windows 客户端，bot 的 opencode 就能直接在那台机器上做只读排查（读日志文件、跑 PowerShell 看环境 / 进程 / 事件），而不是只看到一份静态压缩包。
@@ -214,10 +201,25 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 
 > **从旧版升级（回复模型改成 provider 层）**：`DEEPSEEK_THINKING` / `DEEPSEEK_MAX_TOKENS` / `DEEPSEEK_TEMPERATURE` / `DEEPSEEK_TIMEOUT_MS` 已删除，改名为 `LLM_REASONING` / `LLM_MAX_TOKENS` / `LLM_TEMPERATURE` / `LLM_TIMEOUT_MS`；`GEN_DIRECTOR_BASE_URL` / `GEN_DIRECTOR_API_KEY` / `GEN_DIRECTOR_MODEL` 也已删除（导演改为与回复模型共用 `LLM_PROVIDER`）。**旧变量不生效、不做兼容**，但启动时会对仍留在 `.env` 里的旧键逐条打 warn——**务必去看一眼**：例如旧的 `DEEPSEEK_MAX_TOKENS=50000` 若不改成 `LLM_MAX_TOKENS`，输出上限会掉回默认 800，长回复会被截断。对照表见 [`.env.example`](.env.example) 的注释。
 
+> **从 NapCat 迁移到 NotRainMeow**：`NAPCAT_*` 已全部改为 `ONEBOT_*`，旧键不再读取。复制 `.env` 后先跑：
+>
+> ```bash
+> sed -i \
+>   -e 's/^NAPCAT_WS_URL=/ONEBOT_WS_URL=/' \
+>   -e 's/^NAPCAT_TOKEN=/ONEBOT_TOKEN=/' \
+>   -e 's/^NAPCAT_RECONNECT_MS=/ONEBOT_RECONNECT_MS=/' \
+>   -e 's/^NAPCAT_HEARTBEAT_TIMEOUT_MS=/ONEBOT_HEARTBEAT_TIMEOUT_MS=/' \
+>   -e 's/^NAPCAT_ACTION_TIMEOUT_MS=/ONEBOT_ACTION_TIMEOUT_MS=/' \
+>   -e 's/^NAPCAT_SEND_INTERVAL_MS=/ONEBOT_SEND_INTERVAL_MS=/' \
+>   -e 's/^NAPCAT_SEND_JITTER_MS=/ONEBOT_SEND_JITTER_MS=/' .env
+> ```
+>
+> 然后**手工改值**：`ONEBOT_WS_URL` 指向 NotRainMeow 的 WS 服务端（如 `ws://10.10.10.22:3001`），`ONEBOT_TOKEN` 填 NotRainMeow 的 accessToken；`AGENT_CLIENT_FILE_HOST` 必须确认是本机可绑定、NotRainMeow 可访问的地址（不再是 docker 网桥默认值）。漏跑 sed 且没有 `ONEBOT_WS_URL` 时，启动会直接报错退出，不会静默连到默认地址。
+
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `NAPCAT_SEND_INTERVAL_MS` | 800 | 相邻两次发送的最小间隔（毫秒）。所有出站消息（聊天回复、入群欢迎、定时群发、今日女友、群管理通知）共用**一条**进程内串行链，跨群也不会瞬时爆发 |
-| `NAPCAT_SEND_JITTER_MS` | 400 | 叠加在上述间隔之上的随机抖动上界（毫秒）：实际间隔 = `间隔 + rand(0, 抖动)`，只会变慢、不会快于基础间隔；`0` 关闭抖动。发送时现读，`/重载` 即生效 |
+| `ONEBOT_SEND_INTERVAL_MS` | 800 | 相邻两次发送的最小间隔（毫秒）。所有出站消息（聊天回复、入群欢迎、定时群发、今日女友、群管理通知）共用**一条**进程内串行链，跨群也不会瞬时爆发 |
+| `ONEBOT_SEND_JITTER_MS` | 400 | 叠加在上述间隔之上的随机抖动上界（毫秒）：实际间隔 = `间隔 + rand(0, 抖动)`，只会变慢、不会快于基础间隔；`0` 关闭抖动。发送时现读，`/重载` 即生效 |
 | `BOT_PERSONA` | 是群里的一个 AI 群友。 | 内联身份，接在“你是「名字」，…”后面；留空则只有名字（代码不内置默认人设）。写具体些说话更有性格 |
 | `BOT_PERSONA_FILE` | | 行为准则文件路径：内容作为回复提示词的独立“必须遵守的人设与行为准则”段落，不与身份句混写；支持相对路径（相对进程启动目录），文件读不到会直接报错退出 |
 | `BOT_BANNED_USERS` | | 封禁名单（逗号分隔）：名单内用户的消息被**完全忽略**（不进会话历史/记忆/decider/群管理，@ 机器人也不回）。管理员私聊 `/封禁` `/解封` 会改写 `.env` 的同一行；不允许包含 `BOT_ADMIN_USERS` 里的账号，否则启动即报错退出 |
@@ -293,7 +295,7 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 
 - `/重载` —— 重新读取 `.env`（连 `BOT_PERSONA_FILE` 指向的人设文件一起重读），无需重启进程。回复里会分别列出实际跳过的键，不会把没生效的东西说成"已生效"：
   - **立即生效**：各类阈值与防抖（`GATE_*`）、提示词（`GATE_REPLY_*`、`*_PROMPT`）、`BOT_NAME`/`BOT_PERSONA`/人设文件、`BOT_GROUPS`/`BOT_PRIVATE_USERS`/`BOT_ADMIN_USERS`/`BOT_BANNED_USERS`、`LOG_LEVEL`、`DEEPSEEK_*`、`VISION_*`、`VOICE_*`（不含 `VOICE_ENABLED`）、`MODERATION_*` 的阈值/提示词/秒数、`REPLY_*`、`FILES_MAX_FILES`、`MEMORY_LEARN_DELAY_MS`/`MEMORY_MAX_FACTS`、`*_CONTEXT_MESSAGES`、`STICKERS_PROMPT_LIMIT`、工具轮数上限——凡"每次用到时才读配置"的项。
-  - **需重启才完整生效**：连接与端点（`NAPCAT_WS_URL`/`NAPCAT_TOKEN`、`DECIDER_*`、`SEARCH_MCP_*`、`PROXY_URL`）、会拉子进程/监听的 `OPENCODE_*` 与 `AGENT_CLIENT_*`、`STICKERS_DIR`/`FILES_DIR`/`MEMORY_FILE`、`HISTORY_MAX_MESSAGES`/`HISTORY_MAX_AGE_MS`、各类 `*_ENABLED` 总开关（组件实例只在启动时创建），以及 `SCHEDULE_*`/`EXEC_*` 定时任务（已在跑的 CronJob 不会因 `/重载` 撤销）；强制回复的 `_MODE`（`GATE_FORCE_REPLY_MODE` / `GATE_FORCE_REPLY_<n>_MODE`，依赖 `GEN_ENABLED` 这一启动项）与 `WELCOME_IMAGE_ENABLED` 也在此列。例外：`PROMPT_DUMP_DIR` 重载即生效，但新目录需要事先存在，否则落盘只记警告。
+  - **需重启才完整生效**：连接与端点（`ONEBOT_WS_URL`/`ONEBOT_TOKEN`、`DECIDER_*`、`SEARCH_MCP_*`、`PROXY_URL`）、会拉子进程/监听的 `OPENCODE_*` 与 `AGENT_CLIENT_*`、`STICKERS_DIR`/`FILES_DIR`/`MEMORY_FILE`、`HISTORY_MAX_MESSAGES`/`HISTORY_MAX_AGE_MS`、各类 `*_ENABLED` 总开关（组件实例只在启动时创建），以及 `SCHEDULE_*`/`EXEC_*` 定时任务（已在跑的 CronJob 不会因 `/重载` 撤销）；强制回复的 `_MODE`（`GATE_FORCE_REPLY_MODE` / `GATE_FORCE_REPLY_<n>_MODE`，依赖 `GEN_ENABLED` 这一启动项）与 `WELCOME_IMAGE_ENABLED` 也在此列。例外：`PROMPT_DUMP_DIR` 重载即生效，但新目录需要事先存在，否则落盘只记警告。
   - 校验不通过时**整批拒绝**：`process.env` 回滚、配置保持上一次的值，回复里逐条给出原因（非法数字/布尔、强制回复生效群（默认组或编号组）不在 `BOT_GROUPS` 内、上下文窗口超过 `HISTORY_MAX_MESSAGES`、`BOT_BANNED_USERS` 与管理员重叠等）。`.env` 不存在或读不到时同样拒绝，不会把配置清空成默认值。
   - 真实进程环境变量（systemd `Environment=` 等）优先于 `.env`：这些键改 `.env` 不生效，回复里列为"被进程环境覆盖"。
 - `/封禁 <QQ号>` / `/解封 <QQ号>` —— 维护封禁名单：改写 `.env` 里的 `BOT_BANNED_USERS` 这一行（保留注释与其他行，原子替换）并立即生效；裸 `/封禁` 列出当前名单。被封禁者的消息被**完全忽略**——不进会话历史、不进 decider、不学记忆、不计强制回复、不触发群管理（也就不会花判定 token），@ 机器人也不回。
@@ -312,11 +314,11 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 
 ## 表情包与记忆
 
-- 表情包：收藏表情和商城表情第一次出现时下载下来，识图模型写一句描述，存在 `data/stickers/`。聊天记录里显示为 `[表情包：描述]`；群友发得最多的 40 张打乱顺序后随系统提示词给模型（不按它自己用过的次数排，免得越用越偏向那几张），它调用 `send_reply` 时把编号放进 `stickers` 参数，就会跟这条回复一起发出去（旧的 `[表情包#编号]` 写法已废弃：正文里出现只会原样发出并记 warn）。收藏超过上限时淘汰最少用的（只删图片文件），被淘汰的表情的**描述会转入归档**（`data/stickers/archive.json`）：之后它再出现时直接复用归档描述、**不会重新识图**（省 token），并在活跃收藏有空间或它的分数不低于活跃最低分时提升回收藏。识别与发送分开开关：`STICKERS_RECOGNIZE_ENABLED=false` 时只读现有库（老表情照常展示与发送，新表情不下载不识图、归档也不提升），适合积累够了不再轮换。
+- 表情包：收藏表情和商城表情第一次出现时下载下来，识图模型写一句描述，存在 `data/stickers/`。聊天记录里显示为 `[表情包：描述]`；群友发得最多的 40 张按 id 升序随系统提示词给模型（不按它自己用过的次数排，免得越用越偏向那几张），它调用 `send_reply` 时把编号放进 `stickers` 参数，就会跟这条回复一起发出去（旧的 `[表情包#编号]` 写法已废弃：正文里出现只会原样发出并记 warn）。收藏超过上限时淘汰最少用的（只删图片文件），被淘汰的表情的**描述会转入归档**（`data/stickers/archive.json`）：之后它再出现时直接复用归档描述、**不会重新识图**（省 token），并在活跃收藏有空间或它的分数不低于活跃最低分时提升回收藏。识别与发送分开开关：`STICKERS_RECOGNIZE_ENABLED=false` 时只读现有库（老表情照常展示与发送，新表情不下载不识图、归档也不提升），适合积累够了不再轮换。
 - 普通图片：同样识图，但只在内存里缓存描述，不保存图片。
-- QQ 小黄脸：收到的显示为 `[名称]`；模型写出已知名称时发成真表情。名称表 [`src/napcat/faces.ts`](src/napcat/faces.ts) 取自 QQ NT 客户端的 `default_config.json`。
+- QQ 小黄脸：收到的显示为 `[名称]`；模型写出已知名称时发成真表情。名称表 [`src/onebot/faces.ts`](src/onebot/faces.ts) 取自 QQ NT 客户端的 `default_config.json`。
 - 记忆：只在 bot 实际回复后整理，范围是触发这次回复的那批消息；延迟窗内的多次回复合并为一次，让 deepseek-flash 更新对每个发言者的记忆：只记长期有效的（身份、喜好、关系、重要经历），不记一次性的事和玩笑，也不记住址、学校、联系方式这类隐私。按 QQ 号存在 `data/memory.json`，群聊和私聊分开记。回复时带上聊天里出现的人、以及被 @ 的人的记忆，私聊学到的标注“私聊里告诉你的”。
-- 已有聊天记录可以补学一遍：先停掉 bot，再运行 `pnpm learn-history [条数]`，它会从 NapCat 拉白名单私聊和群的最近记录。
+- 已有聊天记录可以补学一遍：先停掉 bot，再运行 `pnpm learn-history [条数]`，它会从 NotRainMeow 拉白名单私聊和群的最近记录。
 
 `data/` 里有群友的个人信息和表情包，不要提交或公开。
 
@@ -330,7 +332,7 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 - `GEN_SIZE` 只校验非空且不含空白，其余原样透传（非法尺寸由上游 400 回显，bot 把错误文本原样转告，不静默吞掉）。`GEN_OUTPUT_FORMAT` 在配置边界就收成白名单 `png` / `jpeg`（大小写不敏感、归一为小写），写错或填 `webp` 启动即报错；`GEN_OUTPUT_COMPRESSION` 必须是 0–100 的整数（拒绝 `85.5`、`101`、`-1`、含空白或非数字），越界不做运行期 clamp——后端会 `std::clamp` 静默改变你的意思，且 JPEG 在 quality>90 时 `stbi_write_jpg` 的采样行为会变，这类都算配置错误而非上游裁决。
 - **与 `send_reply` 的配合**：同一轮里既调 `send_reply` 又调 `generate_image` 时，`send_reply` 被忽略（终局工具与普通工具同轮的既有语义）；模型下一轮看到「图片已生成」后再调 `send_reply`，图随文字一起发出。
 - **历史记录**：成功后会话历史里单独记一条 bot 消息 `[图片：<导演最终提示词>]`（导演失败回退中文直拼时是中文提示词），超过 `GEN_NOTE_MAX_CHARS` 截断；同时这条记录挂上图片字节（`ChatRecord.generated`，进程内存、不落盘），供后续改图当参考图。记忆与 decider 看到的仍是那段提示词文本，不是图片本身。图片发送失败不重试，改为补发 `GEN_SEND_FAIL_TEXT`，**且不挂字节**（群里没收到这张图，不能让它出现在参考图清单里）。
-- **参考图**：取**模型可见上下文（历史窗口）里**的图片/表情包段，以及 **bot 自己之前生成并成功发出的图**（`ChatRecord.generated`，含今日女友图与入群欢迎图），两类共用同一套 `#n` 编号、每批重排（以当批清单为准）。群友图按出现顺序编号、**不带图片描述**；bot 图一条带「内容：<摘要>」便于模型判断「是不是要改的那张」。不设张数上限（受上下文窗口自然限制），一次生成最多用一张；商城表情（mface）与动图（gif）不支持。`reference` 参数接受数字或数字字符串（如 `1` / `"1"`）。**群友图只有工具真正被调用时才下载**（QQ 图床 URL 可能已过期，下载失败如实转告；下载上限走 `IMAGES_MAX_BYTES`，不是 `GEN_MAX_BYTES`）；**bot 图直接用内存字节，不下载**。生成图字节有进程级总预算（128MB），超出后从最旧的开始丢弃字节（记录与文本保留，清单里自然消失），因此很旧的 bot 图可能已不可引用。
+- **参考图**：取**模型可见上下文（历史窗口）里**的图片/表情包段，以及 **bot 自己之前生成并成功发出的图**（`ChatRecord.generated`，含今日女友图与入群欢迎图），两类共用同一套 `#n` 编号、每批重排（以当批清单为准）。群友图按出现顺序编号、**不带图片描述**；bot 图一条带「内容：<摘要>」便于模型判断「是不是要改的那张」。不设张数上限（受上下文窗口自然限制），一次生成最多用一张；商城表情（在 NotRainMeow 下以 `image`+`emoji_id` 到达）与普通动图（gif）仍不能当参考图——生图端点收不了多帧。`reference` 参数接受数字或数字字符串（如 `1` / `"1"`）。**群友图只有工具真正被调用时才下载**（QQ 图床 URL 可能已过期，下载失败如实转告；下载上限走 `IMAGES_MAX_BYTES`，不是 `GEN_MAX_BYTES`）；**bot 图直接用内存字节，不下载**。生成图字节有进程级总预算（128MB），超出后从最旧的开始丢弃字节（记录与文本保留，清单里自然消失），因此很旧的 bot 图可能已不可引用。
 - **导演**：与回复模型共用同一个 provider（端点/模型/密钥随 `LLM_PROVIDER` 走，不再有独立的导演端点/密钥/模型），要求只输出一段英文提示词；`finish_reason=length`（输出被截断）判失败，导演失败回退「风格正文 + 用户原话」的中文直拼提示词出图并记 warn。**带参考图且当前 provider 不收图时直接跳过导演走直拼**。默认的 `deepseek`（`deepseek-flash`）**收图**，带参考图会正常走导演；只有把 `DEEPSEEK_MODEL` 覆盖成纯文本模型（如 `deepseek-v4-pro`）或切到不收图的 provider 时才会跳过——那种情况导演请求若被强行发出会失败，因此按能力标记先行跳过。`supportsImages` 按 provider 的默认模型标注，代码不按模型名判断。
 - **队列**：全局共用 `GEN_CONCURRENCY` 个并发槽位（默认 1 = 一张画完再画下一张），模型生图、今日女友、入群欢迎图抢同一份额度；名额覆盖整段任务（导演改写 + 出图），在途任务数达到 `GEN_QUEUE_MAX` 时直接拒绝，模型收到「生图失败：（前面还有 N 张在画）」。排队等待不计入 `GEN_TIMEOUT_MS`（超时只包真正发出的那次请求）。`GEN_CONCURRENCY` 热生效，缩小只影响新派发、**不打断在途**任务。失败不自动重试，错误文本交回模型自行调整。
 - **提示**：`GEN_NOTICE_TEXT` 非空时入队成功后先发一条提示（如「在画了，稍等…」），与 opencode 开场通知同理**不写入会话历史**（避免被模型照抄进回复），只归零发言计数。若入队时前面还有任务，会自动在提示后拼「（前面还有 N 张在处理中）」；前面没有任务时不拼。
@@ -381,11 +383,11 @@ anime.md：
 - 模型在 `send_reply` 的 `text` 里单独一行写 `[语音]`，这一行文字交给 MiniMax 合成 mp3，再以 QQ 语音消息发出，**不再发文字**；写 `[语音:happy]` 可指定情绪（happy/sad/angry/fearful/disgusted/surprised/calm）。
 - 念之前会去掉 `@`、旧的表情包暗号、QQ 小黄脸标记；`speech-2.8-*` 模型还支持 `(laughs)`、`(sighs)` 这类语气词标签（提示词只对 2.8 系列列出这些标签）。
 - 单条按 45 秒（约 200 字，随 `VOICE_SPEED` 变化）切分，超长就发成几条语音。
-- 语音消息不带引用（引用只挂在文字首条上）：record 段必须单独发，否则 NapCat 会吞掉 record 转换异常、只把 reply 段发出去，导致假成功。
+- 语音消息不带引用（引用只挂在文字首条上）：record 段必须单独发，否则部分 OneBot 实现会吞掉 record 转换异常、只把 reply 段发出去，导致假成功；NotRainMeow 这条路径尚未验证，继续单独发。
 - 合成失败或发送失败都会重试一次，仍失败则该段**改发文字**（日志带会话与片段）；退文字再失败按现有语义报「处理失败」。
 - 会话历史里记为 `[语音：正文]`，记忆与 decider 看到的是内容而不是二进制。
 - 群聊与私聊都支持，受 `/启动` `/停止` 约束；每条语音按字符计费，`VOICE_ENABLED=false` 时零成本。
-- **NapCat 侧需要能转 silk 的 ffmpeg**：NapCat 会把 mp3 转成 silk 再上传；Docker 镜像里的系统 ffmpeg 常缺 `ntsilk_s16le`（见 NapCat issue #2134），症状是 NapCat 日志里 `语音转换失败`，此时语音段会一直退成文字。
+- **NotRainMeow 侧会把 mp3 转成 silk 再上传**（原生层使用 QQ 自带的 FFmpeg，不再依赖外部 `ffmpeg`/`ntsilk_s16le`）；原生层不可用时语音会按现有逻辑退成文字。
 
 ## 群管理模块（可选）
 
@@ -401,7 +403,7 @@ anime.md：
 
 - `MODERATION_ENABLED=true`，并把要管理的群号填进 `MODERATION_GROUPS`；
 - 判定始终进行，不要求机器人自身是管理员；但**撤回、禁言需要机器人是该群的群主或管理员**，无权限时这两项即使命中也不执行、不发文本（只记日志），**回复**始终可用：需要判断权限时用 `get_group_member_info` 确认自己的身份并缓存（仅在命中撤回/禁言时才查询），遇到 `retcode 1401` 时下次重查；
-- 撤回受 QQ 时限与 NapCat 缓存限制，过期或未缓存的消息可能撤回失败，此时不会发出固定文本（不谎报已处理）。
+- 撤回受 QQ 时限与协议端消息存储限制，过期或未缓存的消息可能撤回失败，此时不会发出固定文本（不谎报已处理）。
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
@@ -506,7 +508,7 @@ TODAY_GIRL_1_QUOTA=12:00-18:00:5
 
 - **时区固定为 `Asia/Shanghai`**，按北京时间写 cron（不开放时区配置）。
 - 受管理员 `/启动` `/停止` 约束：`/停止` 期间到点会被跳过（日志会记一条跳过信息），`/启动` 后恢复。
-- 发送复用 NapCat 客户端的串行节流（`NAPCAT_SEND_INTERVAL_MS`，再叠加 0~`NAPCAT_SEND_JITTER_MS` 的随机抖动），多群发送不会瞬时爆发；某个群发送失败只记日志，不影响其它群。
+- 发送复用 OneBot 客户端的串行节流（`ONEBOT_SEND_INTERVAL_MS`，再叠加 0~`ONEBOT_SEND_JITTER_MS` 的随机抖动），多群发送不会瞬时爆发；某个群发送失败只记日志，不影响其它群。
 - `SCHEDULE_ENABLED=true` 时，`SCHEDULE_CRON` / `SCHEDULE_GROUPS` / `SCHEDULE_TEXT` 任一为空、或 cron 表达式非法，都会在**启动时报错退出**，避免静默不发。
 
 ## 定时执行命令（可选）
@@ -532,7 +534,7 @@ TODAY_GIRL_1_QUOTA=12:00-18:00:5
 
 ## 离线告警（可选）
 
-NapCat 后端（WS 服务端）掉线时，通过 [ntfy](https://ntfy.sh) 推一条手机通知。这条链路**独立于 NapCat**（直接 HTTP 出口），所以 NapCat 挂了也发得出去。
+NotRainMeow 后端（WS 服务端）掉线或 QQ 账号离线时，通过 [ntfy](https://ntfy.sh) 推一条手机通知。这条链路**独立于 NotRainMeow**（直接 HTTP 出口），所以 NotRainMeow 挂了也发得出去。
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
@@ -545,17 +547,17 @@ NapCat 后端（WS 服务端）掉线时，通过 [ntfy](https://ntfy.sh) 推一
 
 说明：
 
-- **监控两路信号，共用一个状态机**：① WS 断开 / ping-pong 心跳超时（连接层）；② NapCat 每 30s 推的 `meta_event/heartbeat` 里 `status.online === false`（应用层，能抓到「WS 还连着但 QQ 掉登录」的静默离线）。
-- **L2 严格单边**：只有 `online === true` 才算恢复、`=== false` 才算断开；字段缺失就当没表态（不接受不确定的恢复证据）。
-- **告警静默期复用 `NAPCAT_HEARTBEAT_TIMEOUT_MS`**（默认 30s），不另设键。调大它会让 WS 假死判定**和**告警延迟同向变慢。
+- **监控两路信号，共用一个状态机**：① WS 断开 / ping-pong 心跳超时（连接层）；② NotRainMeow 的 `notice/bot_status`（`sub_type: online|offline`，登录/掉线边缘推送，能抓到「WS 还连着但 QQ 掉登录」的静默离线）。heartbeat 只用于判断心跳是否还在，不再拿 `status.online` 当登录态——NotRainMeow 的 `online` 是实例生命周期，账号被踢时仍可能是 true。
+- **L2 严格单边**：只有 `bot_status` 的 `sub_type` 为 `online` 才算恢复、`offline` 才算断开；字段缺失就当没表态（不接受不确定的恢复证据）。
+- **告警静默期复用 `ONEBOT_HEARTBEAT_TIMEOUT_MS`**（默认 30s），不另设键。调大它会让 WS 假死判定**和**告警延迟同向变慢。
 - 恢复通知带断开时长，且**只在真的告过警之后**才发——抖动没到阈值就恢复时保持安静。
-- 进程启动时 NapCat 就是挂的，也会在静默期后告警（构造时即视为未连上）。
+- 进程启动时 NotRainMeow 就是挂的，也会在静默期后告警（构造时即视为未连上）。
 - **不受 `/启动` `/停止` 约束**（与定时执行命令同类：系统级任务）。
 - `ALERT_ENABLED` 需重启生效（组件在启动期创建）；其余 `ALERT_*` 热生效。
 - 推送失败不重试、不降级，只记日志：间隔 `ALERT_REPEAT_MS` 再试，**连续 3 次失败升级为 error 级**。告警通道坏了不会杀死 bot。
 - **`alert=` 启动日志只报 url 的 host 与重复间隔，绝不打印 topic / token；topic 校验失败的错误信息同样不回显值**。
-- 若首次 WS 连接后 60s 内一条 heartbeat 都没收到，会 warn 一次：说明 L2 退化为只监控连接层（NapCat 侧 `heartInterval <= 0` 或未建立事件连接）。首个心跳到达时会 info 一次并带上它自报的 `interval`，可据此发现「NapCat 配了很大的心跳间隔导致告警延迟被它主导」。
-- **管理员私聊发 `/警报` 可手动触发一条测试推送**（标题「NapCat 告警测试」，priority 5 与真实离线告警一致，因此手机上会真的弹窗）。正文带诊断信息：ntfy 服务器 host、自动告警是否启用、静默期与重复间隔；**绝不含 topic / token**。它不碰状态机、也不计入离线告警的连续失败计数，结果以私聊文本回复（成功 / 失败原因）。`ALERT_ENABLED=false` 时不可用（回复「离线告警未启用」，不推送）；不受 `/启动` `/停止` 约束，也不受 `ALERT_REPEAT_MS` 冷却限制。
+- 若首次 WS 连接后 60s 内一条 heartbeat 都没收到，会 warn 一次：说明心跳通道不可用（NotRainMeow 未建立事件连接或心跳被关掉）；L2 仍由 `bot_status` 驱动，不受影响。首个心跳到达时会 info 一次并带上它自报的 `interval`，可据此发现「NotRainMeow 心跳间隔过大导致诊断信息变少」。
+- **管理员私聊发 `/警报` 可手动触发一条测试推送**（标题「NotRainMeow 告警测试」，priority 5 与真实离线告警一致，因此手机上会真的弹窗）。正文带诊断信息：ntfy 服务器 host、自动告警是否启用、静默期与重复间隔；**绝不含 topic / token**。它不碰状态机、也不计入离线告警的连续失败计数，结果以私聊文本回复（成功 / 失败原因）。`ALERT_ENABLED=false` 时不可用（回复「离线告警未启用」，不推送）；不受 `/启动` `/停止` 约束，也不受 `ALERT_REPEAT_MS` 冷却限制。
 
 ### 手机端要真正弹窗
 
@@ -579,9 +581,9 @@ src/
 ├── config-reload.ts      /重载：重建 + 校验 + 原地应用 + 需重启清单
 ├── proxy.ts              网络代理（PROXY_URL）
 ├── prompt-dump.ts        调试：把送给 decider / 回复模型的请求体落盘（PROMPT_DUMP_DIR）
-├── napcat/               WS 客户端、OneBot 类型（含 heartbeat）、消息段渲染、QQ 表情表
+├── onebot/               WS 客户端、OneBot 类型（含 heartbeat/bot_status）、消息段渲染、QQ 表情表
 ├── alert/
-│   ├── watch.ts          离线告警状态机与驱动（L1 连接层 + L2 心跳在线态，共用一个阈值）
+│   ├── watch.ts          离线告警状态机与驱动（L1 连接层 + L2 bot_status 登录态，共用一个阈值）
 │   └── ntfy.ts           ntfy 推送：拼请求 + 发送（失败只抛错，不重试不降级）
 ├── schedule/
 │   └── scheduler.ts      定时群发：按 cron 向指定群发固定文本（含共用的 createCronJob / 时区）
@@ -631,8 +633,8 @@ pnpm typecheck   # 增量类型检查：首次约 15s，之后约 8s
 
 ## 注意
 
-- NapCat 属于非官方客户端，QQ 账号有被风控的风险，建议用小号。
-- 所有出站消息（聊天回复、入群欢迎、定时群发、今日女友、群管理通知）共用**一条**进程内发送串行链：相邻两发至少隔 `NAPCAT_SEND_INTERVAL_MS`，再叠加 0~`NAPCAT_SEND_JITTER_MS` 的随机抖动，跨群也不会瞬时爆发。代价是**头阻塞**——某群一次涌入多人时，这些欢迎消息会排在同一队里，其它会话的回复要等它们发完（每个人约 `interval + 抖动`），属既定取舍。撤回与禁言不走这条链（需要立即生效）。
+- NotRainMeow 属于非官方客户端，QQ 账号有被风控的风险，建议用小号。
+- 所有出站消息（聊天回复、入群欢迎、定时群发、今日女友、群管理通知）共用**一条**进程内发送串行链：相邻两发至少隔 `ONEBOT_SEND_INTERVAL_MS`，再叠加 0~`ONEBOT_SEND_JITTER_MS` 的随机抖动，跨群也不会瞬时爆发。代价是**头阻塞**——某群一次涌入多人时，这些欢迎消息会排在同一队里，其它会话的回复要等它们发完（每个人约 `interval + 抖动`），属既定取舍。撤回与禁言不走这条链（需要立即生效）。
 - 联网搜索依赖外部 MCP 服务器（streamable HTTP）的可用性；它挂掉的期间搜索暂不挂载，之后按指数退避自动重连、成功后自动恢复，无需重启。
 - 记忆和表情包描述会把群友的发言交给 DeepSeek 处理，图片/表情包也会交给图像识别服务（SiliconFlow）处理，请在群里告知大家。
 - 启用只读 OpenCode 后，白名单群 / 私聊里的消息都可能驱动它读取 `OPENCODE_CWD` / `OPENCODE_DIRS` 里任一仓库的内容并转发到会话里；只读约束挡的是改动与执行，挡不住信息外泄，请自行评估仓库敏感度。
@@ -640,9 +642,10 @@ pnpm typecheck   # 增量类型检查：首次约 15s，之后约 8s
 
 ## 致谢
 
-- [NapCatQQ](https://github.com/NapNeko/NapCatQQ)：OneBot 协议端
+- [NotRainMeow](https://git.snownative.dpdns.org/slowsnowwww/NotRainMeow)：当前 OneBot v11 协议端
+- [NapCatQQ](https://github.com/NapNeko/NapCatQQ)：上一代协议端与实现思路
 - [MaiBot](https://github.com/Mai-with-u/MaiBot)：回复时机、表情包、人物记忆的思路
-- [OvO](https://github.com/Mist-wu/OvO)：NapCat 正向 WebSocket 客户端
+- [OvO](https://github.com/Mist-wu/OvO)：正向 WebSocket 客户端思路
 - [Model Context Protocol](https://modelcontextprotocol.io)：联网搜索接入
 - [Perplexity](https://docs.perplexity.ai)：decider 的默认判定后端（Decisions API）
 

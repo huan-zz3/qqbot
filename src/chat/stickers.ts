@@ -1,7 +1,7 @@
 /**
  * stickers.ts —— 表情包收藏、识图描述与重发。
  *
- * 流程：群友发自定义表情（image）或商城表情（mface）时 observe() 首次入库——
+ * 流程：群友发自定义表情（image）或商城表情（mface，或 NotRainMeow 的 image+emoji_id）时 observe() 首次入库——
  * 下载（上限 3MB）→ 识图模型写一句描述（独立后端，见 src/llm/vision.ts）→ 图片存 data/stickers/
  * （文件名取去重键的 sha1 前 16 位）→ 记入 index.json（seen/used/lastSeen 计数）。
  * 聊天记录里显示为 `[表情包：描述]`；list() 把被群友发得最多的若干张（按 seen 降序选取）
@@ -11,7 +11,8 @@
  * 两级存储：淘汰不丢描述——条目转入 archive（archive.json，只留描述与计数、无文件）；
  * 再次出现时直接复用归档描述、绝不再识图，并在「活跃未满或归档分数不低于活跃最低分」
  * 时提升回活跃收藏（image 重新下载文件；mface 从当前段重建原字段、无需下载）。
- * 约束：商城表情保存原始段字段，重发时用 mface 以保留 QQ 原生样式；普通图片以
+ * 约束：商城表情保存原始段字段，重发时用 mface 以保留 QQ 原生样式（NotRainMeow 的
+ * image+emoji_id 同样归到 mface:<emoji_id> 并重建 mface 字段）；普通图片以
  * base64 上传、sub_type=1 标记为动画表情；收藏失败不阻塞聊天，下次出现可重试。
  * 识别开关（STICKERS_RECOGNIZE_ENABLED）：关闭后新表情不下载/不识图/不入库、归档也不提升，
  * 只读现有库（老表情照常展示与发送），用于「积累够了就不再轮换新表情」。
@@ -22,14 +23,14 @@ import { join } from "node:path";
 
 import { config } from "../config.js";
 import { logger } from "../logger.js";
-import type { Segment } from "../napcat/types.js";
+import type { Segment } from "../onebot/types.js";
 import { cleanDescription, dataUrl, downloadImage, type Describe } from "./media.js";
 
 /** 一张已收藏的表情包。 */
 export type Sticker = {
   /** 递增编号，模型以 send_reply 的 stickers 参数引用。 */
   id: number;
-  /** 去重键：mface:xxx（商城表情）或 image:源标识（图片）。 */
+  /** 去重键：mface:xxx（商城表情，含 image+emoji_id）或 image:源标识（图片）。 */
   key: string;
   // 商城表情提升时无需图片文件，此时缺省；普通图片与首次收藏的商城表情都有。
   file?: string;
@@ -63,10 +64,23 @@ const ARCHIVE_FILE = "archive.json";
 // 识图提示词：要求一句话的客观图像描述（<image> 为图片占位 token）。
 const DESCRIBE_PROMPT = "<image>\nDescribe this image in detail.";
 
-// 生成去重键：mface 优先 emoji_id（退回 key），图片用 file（退回 url）；
+// 商城表情：mface 段，或 NotRainMeow 下以 image+emoji_id 下发的商城表情。
+function isMfaceLike(segment: Segment): boolean {
+  if (segment.type === "mface") return true;
+  return segment.type === "image" && Boolean(segment.data.emoji_id);
+}
+
+// 重建商城表情的原始字段（重发用 mface，无需下载/落盘）。
+function mfaceFields(segment: Segment): Record<string, unknown> {
+  const { emoji_id, emoji_package_id, key, summary } = segment.data;
+  return { emoji_id, emoji_package_id, key, summary };
+}
+
+// 生成去重键：商城表情（mface 或 image+emoji_id）统一用 mface:<emoji_id>（退回 key），
+// 与已有 data/stickers 的 mface:... 键对齐；普通图片用 file（退回 url）；
 // 两者都拿不到时返回 undefined，表示这张表情无法收藏。
 function stickerKey(segment: Segment): string | undefined {
-  if (segment.type === "mface") {
+  if (isMfaceLike(segment)) {
     const id = segment.data.emoji_id ?? segment.data.key;
     return id ? `mface:${String(id)}` : undefined;
   }
@@ -247,10 +261,9 @@ export class StickerStore {
         used: 0,
         lastSeen: Date.now(),
       };
-      if (segment.type === "mface") {
+      if (isMfaceLike(segment)) {
         // 保存商城表情原始字段，重发时不依赖本地图片而是按 mface 原样发送
-        const { emoji_id, emoji_package_id, key: faceKey, summary } = segment.data;
-        sticker.mface = { emoji_id, emoji_package_id, key: faceKey, summary };
+        sticker.mface = mfaceFields(segment);
       }
       this.stickers.set(key, sticker);
       await this.evict();
@@ -276,10 +289,9 @@ export class StickerStore {
       let file: string | undefined;
       let mime: string | undefined;
       let mface: Record<string, unknown> | undefined;
-      if (segment.type === "mface") {
-        // 商城表情重发用原始字段，无需下载图片
-        const { emoji_id, emoji_package_id, key: faceKey, summary } = segment.data;
-        mface = { emoji_id, emoji_package_id, key: faceKey, summary };
+      if (isMfaceLike(segment)) {
+        // 商城表情重发用原始字段，无需下载图片（NotRainMeow 的 image+emoji_id 同理）
+        mface = mfaceFields(segment);
       } else {
         // 普通图片必须重新下载才能重发
         if (!url) {

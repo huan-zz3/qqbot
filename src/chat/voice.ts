@@ -4,7 +4,7 @@
  * 模型在行首写 [语音] 或 [语音:happy] 表示这一行要合成语音发出；
  * 本模块负责取出标记与情绪、清洗不该被念出来的成分、并按语速把文本切成片段。
  */
-import { FACE_IDS } from "../napcat/faces.js";
+import { FACE_IDS } from "../onebot/faces.js";
 
 /** MiniMax 语音情绪枚举；顺序即提示词里的列举顺序。 */
 export type VoiceEmotion = "happy" | "sad" | "angry" | "fearful" | "disgusted" | "surprised" | "calm";

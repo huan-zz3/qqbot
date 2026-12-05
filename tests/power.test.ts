@@ -22,7 +22,7 @@ process.env.BOT_ADMIN_USERS = "42";
 process.env.DEEPSEEK_API_KEY = "test-key";
 process.env.GATE_GROUP_DEBOUNCE_MS = "10";
 process.env.GATE_DIRECT_DEBOUNCE_MS = "10";
-process.env.NAPCAT_SEND_INTERVAL_MS = "0";
+process.env.ONEBOT_SEND_INTERVAL_MS = "0";
 process.env.LOG_LEVEL = "silent";
 
 // 动态 import：让上面的 env 先于 config.ts 读取（静态 import 会被提升到赋值之前）。

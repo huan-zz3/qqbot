@@ -19,7 +19,7 @@ process.env.DEEPSEEK_API_KEY = "test-key";
 // 防抖调小到 10ms，让每个批次很快进入判断。
 process.env.GATE_GROUP_DEBOUNCE_MS = "10";
 process.env.GATE_DIRECT_DEBOUNCE_MS = "10";
-process.env.NAPCAT_SEND_INTERVAL_MS = "0";
+process.env.ONEBOT_SEND_INTERVAL_MS = "0";
 // 回复后 300ms 再整理：窗口够宽以便验证「多次回复合并为一次」。
 process.env.MEMORY_LEARN_DELAY_MS = "300";
 process.env.LOG_LEVEL = "silent";
@@ -82,7 +82,7 @@ function setup(answer: unknown, learned: string[], withPower = false) {
   });
   // 记录发送的消息目标，供「回复已发出」的判定使用。
   const sent: { target: unknown; message: unknown[] }[] = [];
-  // 最小 NapCat 客户端桩：发送返回自增 ID；callAction 一律成功（群名/群名片查询不会真发生）。
+  // 最小 OneBot 客户端桩：发送返回自增 ID；callAction 一律成功（群名/群名片查询不会真发生）。
   const client = {
     selfId: 100,
     sendMessage: async (target: unknown, message: unknown[]) => {

@@ -26,7 +26,7 @@ process.env.GATE_GROUP_DEBOUNCE_MS = "30";
 process.env.GATE_FORCE_REPLY_ENABLED = "true";
 process.env.GATE_FORCE_REPLY_GROUPS = "501";
 process.env.GATE_FORCE_REPLY_MESSAGES = "3";
-process.env.NAPCAT_SEND_INTERVAL_MS = "0";
+process.env.ONEBOT_SEND_INTERVAL_MS = "0";
 process.env.LOG_LEVEL = "silent";
 process.env.MEMORY_LEARN_DELAY_MS = "50";
 process.env.REPLY_FORWARD_PARTS = "3";
@@ -102,7 +102,7 @@ function setup(
       { status: 200, headers: { "content-type": "application/json" } },
     );
   }) as typeof fetch;
-  // 假 NapCat 客户端：
+  // 假 OneBot 客户端：
   // - sendMessage/sendForward 记录发送，sendForward 受 forwardFails 控制（用于降级测试）；
   // - get_msg 返回固定引用消息（王五的「GitHub Trending 今日榜单」）；
   // - get_group_member_info 只有查 777 时返回群名片「路人甲」，其余为空（走「某人」兜底）。
@@ -565,11 +565,11 @@ test("a batch waits for a slow moderation decision before replying", async () =>
 test("an archive from the current speaker is materialized and its manifest and dirs reach the model", async () => {
   const { runtime } = setup(async () => ({ should_reply: 0.9, addressed: 0.9 }), ["看完了"]);
   // 假物料化：记录请求，返回固定清单与目录。
-  const requests: { name: string; userId: number }[] = [];
+  const requests: { name: string; userId: number; fileHash?: string }[] = [];
   const systems: string[] = [];
   (runtime as unknown as { deps: { materials: unknown } }).deps.materials = {
-    materialize: async (reqs: { ref: { name: string }; userId: number }[]) => {
-      for (const req of reqs) requests.push({ name: req.ref.name, userId: req.userId });
+    materialize: async (reqs: { ref: { name: string; fileHash?: string }; userId: number }[]) => {
+      for (const req of reqs) requests.push({ name: req.ref.name, userId: req.userId, fileHash: req.ref.fileHash });
       return { text: "【清单】已解压到 /tmp/upl/logs", dirs: ["/tmp/upl/logs"] };
     },
   };
@@ -608,11 +608,13 @@ test("an archive from the current speaker is materialized and its manifest and d
   }) as typeof fetch;
 
   runtime.handle(
-    groupMessage("帮我看看这个包", [{ type: "file", data: { file: "logs.zip", file_id: "z1", file_size: 1024 } }]),
+    groupMessage("帮我看看这个包", [
+      { type: "file", data: { file: "logs.zip", file_id: "z1", file_hash: "h1", file_size: 1024 } },
+    ]),
   );
   await wait(400);
 
-  assert.deepEqual(requests, [{ name: "logs.zip", userId: 7 }]);
+  assert.deepEqual(requests, [{ name: "logs.zip", userId: 7, fileHash: "h1" }]);
   assert.match(systems[0]!, /【清单】已解压到 \/tmp\/upl\/logs/);
   assert.deepEqual(agentDirs, [["/tmp/upl/logs"]]);
 });
@@ -769,7 +771,7 @@ async function generatedImageRun(sendFails: boolean) {
       read: () => "风格正文",
     },
   };
-  // 假 NapCat：发送图片段时按需抛错（验证失败时不入参考图池）。
+  // 假 OneBot：发送图片段时按需抛错（验证失败时不入参考图池）。
   const sent: unknown[] = [];
   (runtime as unknown as { deps: { client: { sendMessage: unknown } } }).deps.client.sendMessage = async (
     target: unknown,

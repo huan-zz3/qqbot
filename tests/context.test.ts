@@ -16,7 +16,7 @@ process.env.BOT_GROUPS = "600";
 process.env.DEEPSEEK_API_KEY = "test-key";
 // 防抖调短，让每个批次尽快跑完。
 process.env.GATE_GROUP_DEBOUNCE_MS = "30";
-process.env.NAPCAT_SEND_INTERVAL_MS = "0";
+process.env.ONEBOT_SEND_INTERVAL_MS = "0";
 process.env.LOG_LEVEL = "silent";
 // 关键：共享窗口都设为 2、逐账号保证设为 2，便于制造「共享窗口外」的发言人旧消息。
 process.env.HISTORY_CONTEXT_MESSAGES = "2";

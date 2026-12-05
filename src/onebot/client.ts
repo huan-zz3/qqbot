@@ -1,6 +1,6 @@
 /**
- * client.ts —— NapCat（OneBot v11）WebSocket 客户端
- * NapCat 是 WS 服务端，bot 作为客户端连接正向 WebSocket。本类负责：
+ * client.ts —— NotRainMeow（OneBot v11）WebSocket 客户端
+ * 后端是 WS 服务端，bot 作为客户端连接正向 WebSocket。本类负责：
  * - 连接生命周期：connect / shutdown / 断线自动重连 / ping-pong 心跳（超时 terminate）；
  *   另可经可选 onState 回调把 open/close 转给离线告警（主动关停时不回调）；
  * - action 调用：callAction 发送 {action, params, echo}，用随机 echo 把响应匹配回调用方，
@@ -9,7 +9,7 @@
  *   事件交给构造时传入的 onEvent 回调；
  * - 发送节流：发送类方法（sendMessage/sendForward/sendFile）全部经 enqueue 串行化并保持基础间隔 + 随机抖动，
  *   避免回复分条连发触发 QQ 风控；callAction 本身不经过节流。
- * 依赖 config.napcat（url/token/超时/间隔）与 logger。
+ * 依赖 config.onebot（url/token/超时/间隔）与 logger。
  */
 
 import { randomUUID } from "node:crypto";
@@ -31,8 +31,8 @@ type Pending = {
 
 /**
  * 文件上传专用超时（2 分钟）。
- * 不能沿用 callAction 的全局 15s：upload_*_file 的 file 是 URL，NapCat 要先把几 MB 的客户端压缩包
- * 从本机下载完再传给 QQ，15s 对慢链路/大文件必然不够，而失败只是「超时」看不出真实原因。
+ * 不能沿用 callAction 的全局 15s：upload_*_file 的 file 是 URL，后端（NotRainMeow）要先把几 MB 的客户端压缩包
+ * 从该 URL 下载完再传给 QQ，15s 对慢链路/大文件必然不够，而失败只是「超时」看不出真实原因。
  */
 const FILE_UPLOAD_TIMEOUT_MS = 120_000;
 
@@ -40,9 +40,9 @@ const FILE_UPLOAD_TIMEOUT_MS = 120_000;
 export type SendTarget = { groupId: number; userId?: undefined } | { userId: number; groupId?: undefined };
 
 /** 连接层状态变化（供离线告警使用）：open = 已连接，close = 断开（reason 为关闭码与原因）。 */
-export type NapcatState = { state: "connected" } | { state: "disconnected"; reason: string };
+export type OneBotState = { state: "connected" } | { state: "disconnected"; reason: string };
 
-export class NapcatClient {
+export class OneBotClient {
   /** 登录账号 QQ 号；连接后由 get_login_info 与事件里的 self_id 填充，未知时 undefined。 */
   selfId: number | undefined;
 
@@ -70,7 +70,7 @@ export class NapcatClient {
    */
   constructor(
     private readonly onEvent: (event: OneBotEvent) => void,
-    private readonly onState?: (state: NapcatState) => void,
+    private readonly onState?: (state: OneBotState) => void,
   ) {}
 
   /** 发起一次连接：配上认证头、挂载各事件回调；重连由 close 回调触发 scheduleReconnect 驱动。 */
@@ -78,15 +78,15 @@ export class NapcatClient {
     // 已主动关停：不再建新连接。
     if (this.shuttingDown) return;
     const headers: Record<string, string> = {};
-    // NapCat 的 WS 服务端 token 走 Authorization: Bearer。
-    if (config.napcat.token) headers.Authorization = `Bearer ${config.napcat.token}`;
+    // 后端的 WS 服务端 accessToken 走 Authorization: Bearer。
+    if (config.onebot.token) headers.Authorization = `Bearer ${config.onebot.token}`;
 
-    logger.info(`连接 NapCat: ${config.napcat.url}`);
-    const ws = new WebSocket(config.napcat.url, { headers });
+    logger.info(`连接 OneBot 后端: ${config.onebot.url}`);
+    const ws = new WebSocket(config.onebot.url, { headers });
     this.ws = ws;
 
     ws.on("open", () => {
-      logger.info("NapCat 已连接");
+      logger.info("OneBot 后端已连接");
       // 连接就绪：开心跳，并异步补取登录信息（不阻塞事件处理）。
       this.startHeartbeat();
       void this.refreshSelfId();
@@ -100,7 +100,7 @@ export class NapcatClient {
       this.lastPongAt = Date.now();
     });
     ws.on("close", (code, reason) => {
-      logger.warn(`NapCat 连接关闭: ${code} ${reason.toString()}`);
+      logger.warn(`OneBot 后端连接关闭: ${code} ${reason.toString()}`);
       // 连接没了：停心跳、让所有在途调用立即失败、排期重连。
       this.stopHeartbeat();
       this.failPending(new Error(`WebSocket closed: ${code}`));
@@ -110,7 +110,7 @@ export class NapcatClient {
     });
     ws.on("error", (error) => {
       // 只记录日志；清理与重连统一由随后的 close 回调处理。
-      logger.error("NapCat WebSocket 错误:", error.message);
+      logger.error("OneBot 后端 WebSocket 错误:", error.message);
     });
   }
 
@@ -128,7 +128,7 @@ export class NapcatClient {
   /**
    * 调用一个 OneBot action 并等待响应。
    * 机制：为本次调用生成随机 echo，把结算函数登记进 pending；onRaw 收到同 echo 的响应后结算；
-   * 超时（默认 config.napcat.actionTimeoutMs）或连接断开（failPending）时以 reject 结束。
+   * 超时（默认 config.onebot.actionTimeoutMs）或连接断开（failPending）时以 reject 结束。
    * 失败的错误对象上带 retcode 字段，供调用方区分可恢复错误。
    * @param action OneBot action 名，如 send_group_msg / get_login_info
    * @param params action 参数
@@ -138,12 +138,12 @@ export class NapcatClient {
   callAction<T = unknown>(
     action: string,
     params: Record<string, unknown> = {},
-    timeoutMs: number = config.napcat.actionTimeoutMs,
+    timeoutMs: number = config.onebot.actionTimeoutMs,
   ): Promise<ActionResponse<T>> {
     const ws = this.ws;
     // 未连接（含重连间隙）直接失败，不排队等待。
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error(`NapCat 未连接，无法执行 ${action}`));
+      return Promise.reject(new Error(`OneBot 后端未连接，无法执行 ${action}`));
     }
     const echo = randomUUID();
     return new Promise<ActionResponse<T>>((resolve, reject) => {
@@ -194,7 +194,7 @@ export class NapcatClient {
     ).then((data) => data?.message_id);
   }
 
-  /** 发送文件：file 传 http(s) URL，由 NapCat 自己下载（容器内看不到宿主路径）。 */
+  /** 发送文件：file 传 http(s) URL，由 NotRainMeow 自己下载该 URL。 */
   sendFile(target: SendTarget, url: string, name: string): Promise<void> {
     return this.enqueue(
       () =>
@@ -226,14 +226,14 @@ export class NapcatClient {
 
   /**
    * 把一次发送挂到串行链尾：保证与上一发的间隔为「基础间隔 + 随机抖动」
-   * （config.napcat.sendIntervalMs + 0~sendJitterMs），回复分条连发时不会短时间打出多条消息触发 QQ 风控。
+   * （config.onebot.sendIntervalMs + 0~sendJitterMs），回复分条连发时不会短时间打出多条消息触发 QQ 风控。
    * @param send 实际发送动作（callAction 的调用）
    * @returns 该次发送的响应 data（泛型由调用方按 action 决定）
    */
   private enqueue<T>(send: () => Promise<ActionResponse<T>>): Promise<T> {
     const task = this.sendChain.then(async () => {
       // 距「上一发 + 目标间隔」还差多少毫秒；为正才需要等待。
-      const wait = this.lastSendAt + sendGapMs(config.napcat.sendIntervalMs, config.napcat.sendJitterMs) - Date.now();
+      const wait = this.lastSendAt + sendGapMs(config.onebot.sendIntervalMs, config.onebot.sendJitterMs) - Date.now();
       if (wait > 0) await sleep(wait);
       // 发起前记录时间戳，保证下一发的间隔从这里算起。
       this.lastSendAt = Date.now();
@@ -261,8 +261,8 @@ export class NapcatClient {
     try {
       payload = JSON.parse(data.toString()) as Record<string, unknown>;
     } catch {
-      // 非 JSON 数据直接丢弃（正常情况下 NapCat 只发 JSON 文本）。
-      logger.warn("无法解析 NapCat 消息");
+      // 非 JSON 数据直接丢弃（正常情况下后端只发 JSON 文本）。
+      logger.warn("无法解析 OneBot 后端消息");
       return;
     }
 
@@ -307,15 +307,15 @@ export class NapcatClient {
     // 重置活跃时间，给新连接一个完整的超时预算。
     this.lastPongAt = Date.now();
     // 检查频率取超时阈值的 1/3（尽早发现假死），下限 5 秒避免过于频繁。
-    const interval = Math.max(5000, Math.floor(config.napcat.heartbeatTimeoutMs / 3));
+    const interval = Math.max(5000, Math.floor(config.onebot.heartbeatTimeoutMs / 3));
     this.heartbeatTimer = setInterval(() => {
       const ws = this.ws;
       // 连接不在 OPEN（重连过程中）时跳过本次检查。
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
-      if (Date.now() - this.lastPongAt > config.napcat.heartbeatTimeoutMs) {
+      if (Date.now() - this.lastPongAt > config.onebot.heartbeatTimeoutMs) {
         // 对端假死：terminate 强制断连，close 回调会安排重连。
         // terminate 会触发 close 回调，断开状态只在那里通知一次，此处不重复。
-        logger.warn("NapCat 心跳超时，重连");
+        logger.warn("OneBot 后端心跳超时，重连");
         ws.terminate();
         return;
       }
@@ -337,7 +337,7 @@ export class NapcatClient {
       // 先清句柄再连接，保证下次断线还能再排期。
       this.reconnectTimer = null;
       this.connect();
-    }, config.napcat.reconnectMs);
+    }, config.onebot.reconnectMs);
   }
 
   /** 让所有在途 action 调用以同一错误失败（用于连接关闭/关停），避免调用方永久挂起。 */

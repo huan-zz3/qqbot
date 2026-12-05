@@ -5,7 +5,7 @@
  * 本文件用 node:test 的 mock.timers 把 setInterval/setTimeout/Date 一起接管，
  * 因此完全离线、同步推进时间（Date.now() 也随 tick 前进）。
  *
- * 注意：ALERT_* / LOG_LEVEL / NAPCAT_HEARTBEAT_TIMEOUT_MS 必须在动态 import 之前设置
+ * 注意：ALERT_* / LOG_LEVEL / ONEBOT_HEARTBEAT_TIMEOUT_MS 必须在动态 import 之前设置
  * （config.ts 在 import 时读取就定型，事后改 process.env 无效）。
  */
 import assert from "node:assert/strict";
@@ -15,7 +15,7 @@ process.env.LOG_LEVEL = "warn";
 process.env.ALERT_ENABLED = "true";
 process.env.ALERT_NTFY_URL = "https://ntfy.example";
 process.env.ALERT_NTFY_TOPIC = "s3cret-topic";
-process.env.NAPCAT_HEARTBEAT_TIMEOUT_MS = "30000";
+process.env.ONEBOT_HEARTBEAT_TIMEOUT_MS = "30000";
 process.env.ALERT_REPEAT_MS = "1800000";
 
 const { AlertWatcher } = await import("../src/alert/watch.js");
@@ -67,7 +67,7 @@ test("启动即视为断开：超过静默期后推一条 down（priority 5）",
     assert.equal(calls.length, 0);
     await advance(2_000);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0]!.title, "NapCat 离线");
+    assert.equal(calls[0]!.title, "NotRainMeow 离线");
     assert.equal(calls[0]!.priority, 5);
     watcher.dispose();
   } finally {
@@ -93,7 +93,7 @@ test("重复告警受 repeatMs 约束", async () => {
     // 越过 repeatMs：再来一条 down。
     await advance(30_000);
     assert.equal(calls.length, 2);
-    assert.equal(calls[1]!.title, "NapCat 离线");
+    assert.equal(calls[1]!.title, "NotRainMeow 离线");
     assert.equal(calls[1]!.priority, 5);
     watcher.dispose();
   } finally {
@@ -115,7 +115,7 @@ test("告过警后恢复推一条 up（priority 3）", async () => {
     watcher.connected();
     await advance(0);
     assert.equal(calls.length, 2);
-    assert.equal(calls[1]!.title, "NapCat 已恢复");
+    assert.equal(calls[1]!.title, "NotRainMeow 已恢复");
     assert.equal(calls[1]!.priority, 3);
     watcher.dispose();
   } finally {
@@ -135,6 +135,50 @@ test("抖动（未达阈值就恢复）不告警", async () => {
     await advance(1_000);
     watcher.connected();
     await advance(0);
+    assert.equal(calls.length, 0);
+    watcher.dispose();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+// L2：notes/bot_status 是登录态权威信号——offline 置 down、online 恢复并推 up。
+test("noteBotStatus(false/true) drives down and up", async () => {
+  mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: BASE });
+  const calls: Push[] = [];
+  try {
+    const watcher = new AlertWatcher(async (input) => {
+      calls.push(input);
+    });
+    watcher.start();
+    watcher.connected(); // 从构造时的「未连上」恢复
+    watcher.noteBotStatus(false);
+    await advance(31_000);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.title, "NotRainMeow 离线");
+
+    watcher.noteBotStatus(true);
+    await advance(0);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]!.title, "NotRainMeow 已恢复");
+    watcher.dispose();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+// heartbeat 只做 liveness：status.online=false 不能把状态置 down。
+test("noteHeartbeat does not use status.online to go down", async () => {
+  mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: BASE });
+  const calls: Push[] = [];
+  try {
+    const watcher = new AlertWatcher(async (input) => {
+      calls.push(input);
+    });
+    watcher.start();
+    watcher.connected();
+    watcher.noteHeartbeat({ post_type: "meta_event", meta_event_type: "heartbeat", self_id: 1, status: { online: false } });
+    await advance(31_000);
     assert.equal(calls.length, 0);
     watcher.dispose();
   } finally {
@@ -192,7 +236,7 @@ test("liveness warn-once：60s 无心跳警告一次，之后心跳（online 缺
     watcher.connected();
     await advance(60_001);
     assert.equal(logs.warn.length, 1);
-    assert.match(logs.warn[0]!.join(" "), /退化为只监控连接层/);
+    assert.match(logs.warn[0]!.join(" "), /未收到后端心跳/);
 
     // status.online 缺失：既不 up 也不 down，但 heartbeatSeen 置位。
     watcher.noteHeartbeat({ post_type: "meta_event", meta_event_type: "heartbeat", self_id: 1 });
@@ -205,7 +249,7 @@ test("liveness warn-once：60s 无心跳警告一次，之后心跳（online 缺
   }
 });
 
-test("dispose 后到达的心跳不再产生推送（shutdown 期间在途帧）", async () => {
+test("dispose 后到达的 bot_status 不再产生推送（shutdown 期间在途帧）", async () => {
   mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: BASE });
   const calls: Push[] = [];
   try {
@@ -218,8 +262,8 @@ test("dispose 后到达的心跳不再产生推送（shutdown 期间在途帧）
     assert.equal(calls.length, 1);
 
     watcher.dispose();
-    // 模拟 shutdown 期间仍在途的 heartbeat：online=true 在已告警状态下会触发 up。
-    watcher.noteHeartbeat({ post_type: "meta_event", meta_event_type: "heartbeat", self_id: 1, status: { online: true } });
+    // 模拟 shutdown 期间仍在途的 bot_status online：在已告警状态下会触发 up。
+    watcher.noteBotStatus(true);
     await advance(0);
     assert.equal(calls.length, 1, "dispose 后不应再推送");
   } finally {
@@ -236,7 +280,7 @@ test("test() 推一条 priority 5 的诊断消息，不带 topic", async () => {
   await watcher.test();
   assert.equal(calls.length, 1);
   const push = calls[0]!;
-  assert.equal(push.title, "NapCat 告警测试");
+  assert.equal(push.title, "NotRainMeow 告警测试");
   assert.equal(push.priority, 5);
   assert.match(push.message, /手动触发（管理员 \/警报）/);
   assert.match(push.message, /服务器：ntfy\.example/);

@@ -8,7 +8,7 @@
  */
 import { config } from "../config.js";
 import { logger } from "../logger.js";
-import type { Segment } from "../napcat/types.js";
+import type { Segment } from "../onebot/types.js";
 import { cleanDescription, dataUrl, downloadImage, type Describe } from "./media.js";
 
 // 识图提示词：要求「客观、含图中所有文字」的图像描述模板。

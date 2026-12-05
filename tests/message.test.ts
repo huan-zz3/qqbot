@@ -1,5 +1,5 @@
 /**
- * message.test.ts —— 消息段渲染与解析（src/napcat/message.ts）单元测试。
+ * message.test.ts —— 消息段渲染与解析（src/onebot/message.ts）单元测试。
  *
  * 覆盖：toSegments（数组/字符串归一化）、renderSegments（text/at/image/face/markdown
  * 等段转成一行可读文本）、isAtSelf / replyTargetId / hasText / atTargets 辅助函数，
@@ -16,11 +16,12 @@ import {
   markdownToText,
   hasText,
   isAtSelf,
+  isSticker,
   renderSegments,
   replyTargetId,
   textToSegments,
   toSegments,
-} from "../src/napcat/message.js";
+} from "../src/onebot/message.js";
 
 // 渲染上下文：bot 自己是 100，名字为小猫。
 const ctx = { selfId: 100, botName: "小猫" };
@@ -59,6 +60,28 @@ test("sticker images and @all", () => {
     { type: "image", data: { sub_type: 1 } },
   ]);
   assert.equal(renderSegments(segments, ctx), "@全体成员 [表情包]");
+});
+
+// isSticker：mface 一律；image+emoji_id（NotRainMeow 商城表情）、sub_type=1、
+// summary="[动画表情]" 都算；普通 image（无 emoji_id）不算。
+test("isSticker recognizes mface, image+emoji_id, sub_type and summary", () => {
+  assert.equal(isSticker({ type: "mface", data: { emoji_id: "e1" } }), true);
+  assert.equal(isSticker({ type: "image", data: { emoji_id: "e1", url: "https://x/e.gif" } }), true);
+  assert.equal(isSticker({ type: "image", data: { url: "https://x/p.png" } }), false);
+  assert.equal(isSticker({ type: "image", data: { sub_type: 1 } }), true);
+  assert.equal(isSticker({ type: "image", data: { summary: "[动画表情]" } }), true);
+});
+
+// image+emoji_id 仍按表情包渲染（有描述时带「：描述」）；普通图片仍是 [图片：…]；
+// face 段仍按名字表渲染。
+test("image+emoji_id renders as a sticker, plain images stay pictures", () => {
+  const segments = toSegments([
+    { type: "image", data: { emoji_id: "e1", url: "https://x/e.gif", file: "e" } },
+    { type: "image", data: { url: "https://x/p.png", file: "p" } },
+    { type: "face", data: { id: "179" } },
+  ]);
+  const imageText = (seg: { data: Record<string, unknown> }) => (seg.data.file === "e" ? "猫猫叹气" : "一张截图");
+  assert.equal(renderSegments(segments, { ...ctx, imageText }), "[表情包：猫猫叹气][图片：一张截图][doge]");
 });
 
 // 收到的 face 段按 ID 查名字表：179 → [doge]；未知 ID → 兜底占位 [表情]。

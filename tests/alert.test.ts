@@ -145,7 +145,7 @@ test("ntfyRequest 拼装告警请求", () => {
   const { url, init } = ntfyRequest({
     url: "https://ntfy.example///",
     topic: "a b/c",
-    title: "NapCat 离线",
+    title: "NotRainMeow 离线",
     message: "已断开 5 秒",
     priority: 5,
     timeoutMs: 10000,
@@ -156,7 +156,7 @@ test("ntfyRequest 拼装告警请求", () => {
   assert.equal(init.headers["X-Priority"], "5");
   assert.equal(init.headers["X-Tags"], "rotating_light");
   // 中文标题按 utf8→latin1 塞进头，服务端还原后必须与原标题逐字节相同。
-  assert.equal(Buffer.from(init.headers["X-Title"], "latin1").toString("utf8"), "NapCat 离线");
+  assert.equal(Buffer.from(init.headers["X-Title"], "latin1").toString("utf8"), "NotRainMeow 离线");
   assert.equal(init.headers.Authorization, undefined);
   assert.equal(init.body, "已断开 5 秒");
 });
@@ -167,7 +167,7 @@ test("ntfyRequest 恢复告警带 Bearer 鉴权", () => {
     url: "https://ntfy.example",
     topic: "t",
     token: "x",
-    title: "NapCat 已恢复",
+    title: "NotRainMeow 已恢复",
     message: "已恢复",
     priority: 3,
     timeoutMs: 10000,
@@ -175,6 +175,6 @@ test("ntfyRequest 恢复告警带 Bearer 鉴权", () => {
   assert.equal(init.headers.Authorization, "Bearer x");
   assert.equal(init.headers["X-Priority"], "3");
   assert.equal(init.headers["X-Tags"], "white_check_mark");
-  assert.equal(Buffer.from(init.headers["X-Title"], "latin1").toString("utf8"), "NapCat 已恢复");
+  assert.equal(Buffer.from(init.headers["X-Title"], "latin1").toString("utf8"), "NotRainMeow 已恢复");
   assert.equal(init.body, "已恢复");
 });

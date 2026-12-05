@@ -28,8 +28,8 @@ process.env.GEN_ENABLED = "true";
 const { TodayGirl } = await import("../src/today-girl/today-girl.js");
 const { config } = await import("../src/config.js");
 const { openArchive } = await import("../src/today-girl/archive.js");
-type MessageEvent = import("../src/napcat/types.js").MessageEvent;
-type Segment = import("../src/napcat/types.js").Segment;
+type MessageEvent = import("../src/onebot/types.js").MessageEvent;
+type Segment = import("../src/onebot/types.js").Segment;
 type TodayGirlDeps = import("../src/today-girl/today-girl.js").TodayGirlDeps;
 
 const NOW_IN_SLOT = Date.parse("2026-11-30T02:00:00Z"); // 上海 10:00
@@ -293,7 +293,7 @@ test("生图失败 → 不发不建档，release 被调用一次", async (t) => 
 });
 
 test("发送失败 → 不抛到调用方，但已建档", async (t) => {
-  const h = harness(t, { sendError: new Error("NapCat 掉线") });
+  const h = harness(t, { sendError: new Error("后端掉线") });
   assert.doesNotThrow(() => h.generator.handle(event({ group_id: 109 })));
   await flush();
 
@@ -425,7 +425,7 @@ test("发送成功 → 把影子图投进会话历史（带 messageId 与画像�
 });
 
 test("发送失败 → 不投影子图", async (t) => {
-  const h = harness(t, { sendError: new Error("NapCat 掉线") });
+  const h = harness(t, { sendError: new Error("后端掉线") });
   h.generator.handle(event({ group_id: 109 }));
   await flush();
 

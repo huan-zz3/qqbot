@@ -7,7 +7,7 @@
 export type AgentClient = {
   /** 给 opencode 注入用：码存在且在宽限期内返回 ok；否则给模型可读的错误文本。 */
   resolveForOpencode(code: string): { ok: true } | { ok: false; message: string };
-  /** send_client 用：NapCat 容器能取到的 http URL 与文件名。 */
+  /** send_client 用：后端能取到的 http URL 与文件名。 */
   fileUrl(): string;
   fileName(): string;
 };

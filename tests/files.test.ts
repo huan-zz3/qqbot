@@ -1,15 +1,15 @@
 /**
  * files.test.ts —— 聊天文件下载后端（src/chat/files.ts 的 FileStore.download）单元测试。
  *
- * 覆盖：按会话类型选择解析接口（群聊 get_group_file_url / 私聊 get_file）、
- * url 与 base64 两种字节来源、流式下载并限制大小、HTTP 失败、缺少地址、
+ * 覆盖：按会话类型选择解析接口（群聊 get_group_file_url / 私聊 get_private_file_url）、
+ * 私聊 FileRef.fileHash 透传、流式下载并限制大小、HTTP 失败、缺少地址、
  * 无 file_id 直接抛错。FileStore 通过构造参数注入 callAction 与上限，不依赖 config。
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { FileStore, type CallAction } from "../src/chat/files.js";
-import type { ActionResponse } from "../src/napcat/types.js";
+import type { ActionResponse } from "../src/onebot/types.js";
 
 // 构造一个记录调用参数的假 callAction；按 action 返回预设 data。
 function fakeCallAction(
@@ -37,27 +37,29 @@ test("group file is resolved via get_group_file_url and downloaded", async () =>
   assert.deepEqual(calls, [{ action: "get_group_file_url", params: { group_id: 500, file_id: "fid1" } }]);
 });
 
-// 私聊文件：走 get_file，且只传 file_id（不传 group_id）。
-test("private file is resolved via get_file and downloaded", async () => {
+// 私聊文件：走 get_private_file_url，透传 file_id + file_hash（不传 group_id）。
+test("private file is resolved via get_private_file_url and downloaded", async () => {
   const calls: { action: string; params: Record<string, unknown> }[] = [];
   stubFetch("hello private");
   const store = new FileStore(fakeCallAction({ url: "https://x/p.txt" }, calls), 1024, 10000);
-  const bytes = await store.download({ fileId: "fid2", name: "b.zip" });
+  const bytes = await store.download({ fileId: "fid2", fileHash: "hash2", name: "b.zip" });
   assert.equal(bytes.toString("utf8"), "hello private");
-  assert.deepEqual(calls, [{ action: "get_file", params: { file_id: "fid2" } }]);
+  assert.deepEqual(calls, [{ action: "get_private_file_url", params: { file_id: "fid2", file_hash: "hash2" } }]);
 });
 
-// get_file 直接返回 base64 时不再另发下载请求。
-test("base64 content is decoded without downloading", async () => {
-  let fetched = 0;
-  globalThis.fetch = (async () => {
-    fetched++;
-    return new Response("");
-  }) as typeof fetch;
-  const store = new FileStore(fakeCallAction({ base64: Buffer.from("内联内容").toString("base64") }), 1024, 10000);
-  const bytes = await store.download({ fileId: "fid3", name: "c.zip" });
-  assert.equal(bytes.toString("utf8"), "内联内容");
-  assert.equal(fetched, 0);
+// 私聊缺 file_hash 时仍调用 get_private_file_url（由上层如实转告失败），file_hash 补空串。
+test("private file without file_hash still resolves with an empty hash", async () => {
+  const calls: { action: string; params: Record<string, unknown> }[] = [];
+  stubFetch("hello private");
+  const store = new FileStore(fakeCallAction({ url: "https://x/p.txt" }, calls), 1024, 10000);
+  await store.download({ fileId: "fid3", name: "c.zip" });
+  assert.deepEqual(calls, [{ action: "get_private_file_url", params: { file_id: "fid3", file_hash: "" } }]);
+});
+
+// 私聊解析接口无 url：抛错且错误信息点名所用 action（不再有 base64 分支）。
+test("private resolve without url throws the action name", async () => {
+  const store = new FileStore(fakeCallAction({}), 1024, 10000);
+  await assert.rejects(() => store.download({ fileId: "fid4", fileHash: "h", name: "d.zip" }), /未取得文件地址（get_private_file_url）/);
 });
 
 // 下载返回非 2xx：抛错并带上 HTTP 状态。
@@ -67,8 +69,8 @@ test("download failure throws with the HTTP status", async () => {
   await assert.rejects(() => store.download({ fileId: "fid6", name: "a.zip" }), /HTTP 404/);
 });
 
-// 解析接口既无 url 也无 base64：抛错。
-test("missing url and base64 throws", async () => {
+// 解析接口既无 url：抛错。
+test("missing url throws", async () => {
   const store = new FileStore(fakeCallAction({}), 1024, 10000);
   await assert.rejects(() => store.download({ fileId: "fid7", name: "a.zip" }), /未取得文件地址/);
 });

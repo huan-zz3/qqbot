@@ -13,7 +13,7 @@
  *   编号组，见 GATE_FORCE_REPLY_*），达到该群配置的条数时下一批强制回复一次（gate 的 ctx.force）；
  *   机器人发言、强制判定作出、或 /停止 时清零。仅群聊，私聊恒为 0。
  *
- * 依赖关系：消息渲染来自 napcat/message.js；该不该说话由 gate.decide 判断；说什么由
+ * 依赖关系：消息渲染来自 onebot/message.js；该不该说话由 gate.decide 判断；说什么由
  * reply.generateReply 生成；表情包/图片/记忆/开关分别是 stickers/images/memory/power，
  * 由 index.ts 组装注入，除 client 外都可能是 undefined（对应功能停用）。
  *
@@ -32,7 +32,7 @@ import type { Tool } from "../llm/chat.js";
 import { logger } from "../logger.js";
 import { synthesizeSpeech } from "../llm/tts.js";
 import type { ModerationHandoff } from "../moderation/handoff.js";
-import type { NapcatClient, SendTarget } from "../napcat/client.js";
+import type { OneBotClient, SendTarget } from "../onebot/client.js";
 import {
   atTargets,
   isAtSelf,
@@ -43,8 +43,8 @@ import {
   textSegment,
   textToSegments,
   toSegments,
-} from "../napcat/message.js";
-import type { MessageEvent, Segment } from "../napcat/types.js";
+} from "../onebot/message.js";
+import type { MessageEvent, Segment } from "../onebot/types.js";
 import type { AgentClient } from "../agent-client/types.js";
 import type { OpenCodeAgent } from "../opencode/agent.js";
 import type { TodayGirl } from "../today-girl/today-girl.js";
@@ -87,7 +87,7 @@ type Session = {
  * power 缺失时视为始终运行（没有开关可切）。
  */
 export type RuntimeDeps = {
-  client: Pick<NapcatClient, "selfId" | "sendMessage" | "sendForward" | "sendFile" | "callAction">; // NapCat 客户端能力集
+  client: Pick<OneBotClient, "selfId" | "sendMessage" | "sendForward" | "sendFile" | "callAction">; // OneBot 客户端能力集
   decider: Decider | undefined; // decider 判定器；未配置 DECIDER_API_KEY 时为 undefined
   search: McpSearch | undefined; // MCP 联网搜索
   opencode: OpenCodeAgent | undefined; // 只读 OpenCode（ACP）能力
@@ -171,7 +171,7 @@ export type ShadowImageSink = {
 };
 
 /**
- * 聊天运行时：接管 NapCat 消息事件，按会话编排防抖、判断、生成、发送与记忆整理。
+ * 聊天运行时：接管 OneBot 消息事件，按会话编排防抖、判断、生成、发送与记忆整理。
  * 无轮询：所有后续动作都由 handle() 里注册的定时器驱动。
  */
 export class ChatRuntime {
@@ -249,6 +249,7 @@ export class ChatRuntime {
         const size = Number(seg.data.file_size);
         (files ??= []).push({
           fileId,
+          fileHash: typeof seg.data.file_hash === "string" && seg.data.file_hash ? seg.data.file_hash : undefined,
           name,
           size: Number.isFinite(size) && size > 0 ? size : undefined,
           groupId,
@@ -258,7 +259,7 @@ export class ChatRuntime {
     }
     const replyTo = replyTargetId(segments);
     const mentions = atTargets(segments, selfId);
-    // 图片/表情包段只保留有 url 的（mface 与仅本地 file 的段无法下载，不进参考图表）。
+    // 图片/表情包段只保留有 url 的（仅本地 file 的段无法下载；NotRainMeow 的商城表情是 image+emoji_id 且带 gxh url，会进入 media，但参考图下载仍会拒绝 gif）。
     const media = segments
       .filter((seg) => seg.type === "image" && typeof seg.data.url === "string" && seg.data.url.length > 0)
       .map((seg) => ({ url: String(seg.data.url), sticker: isSticker(seg) }));
@@ -277,7 +278,7 @@ export class ChatRuntime {
       ...(media.length > 0 ? { media } : {}), // 可作生图参考图的图片段（无则缺省）
     };
 
-    // 引用消息优先在本地历史里找，找不到再从 NapCat 异步拉取。
+    // 引用消息优先在本地历史里找，找不到再从后端异步拉取。
     const known = replyTo !== undefined ? session.history.byId(replyTo) : undefined;
     if (known) record.quote = { name: known.name, text: known.text, fromBot: known.fromBot, userId: known.userId };
     const nameMentions = () => mentions.map((userId) => atName(userId) ?? "某人");
@@ -501,7 +502,7 @@ export class ChatRuntime {
   }
 
   /**
-   * 从 NapCat 拉取被引用消息并转成 Quote（含其中的图片识别描述）。
+   * 从后端拉取被引用消息并转成 Quote（含其中的图片识别描述）。
    * @param messageId 被引用消息 id。
    * @param selfId 机器人 QQ 号，用于判断引用是否出自机器人。
    * @param atName @ 显示名解析回调。
@@ -793,7 +794,7 @@ export class ChatRuntime {
             !forcedImage && agentClient
               ? {
                   fileName: agentClient.fileName(),
-                  // 发到当前会话：群聊与私聊用同一个 target，NapCat 侧按 target 选上传接口。
+                  // 发到当前会话：群聊与私聊用同一个 target，后端按 target 选上传接口。
                   send: async () => {
                     await this.deps.client.sendFile(session.target, agentClient.fileUrl(), agentClient.fileName());
                     return `客户端压缩包 ${agentClient.fileName()} 已发送成功，已发到当前会话。等对方解压运行、把窗口里显示的 8 位配对码发来，再把这个码作为 opencode 的 client 参数去查看那台机器。`;
@@ -1015,7 +1016,7 @@ export class ChatRuntime {
   /**
    * 发送一条语音片段：按语速切成多片→逐片合成（失败重试一次）→发 record 段（失败重试一次）。
    * 合成或发送在重试后仍失败时，该片退回纯文字发送；退文字失败不再兜底，冒泡到 process 记「处理失败」。
-   * 只发 record 段、不带 reply 引用：NapCat 会吞掉 record 段的转换异常而保留 reply 段，
+   * 只发 record 段、不带 reply 引用：后端会吞掉 record 段的转换异常而保留 reply 段，
    * 一旦 QQ 接受「只有 reply 段」的消息就会假成功（用户没收到语音、我们却记了已发）。
    */
   private async sendVoice(

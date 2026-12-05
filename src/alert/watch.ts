@@ -1,22 +1,25 @@
 /**
- * watch.ts —— NapCat 离线告警的状态机与驱动。
+ * watch.ts —— OneBot 后端离线告警的状态机与驱动。
  *
  * 信号有两路，都归到同一对事件上：
  * - L1：WS 断开 / 心跳超时（client.ts 的 onState 回调，进程层证据）；
- * - L2：meta_event/heartbeat 的 status.online（NapCat 自报登录态）。
+ * - L2：NotRainMeow 的 notice/bot_status（online / offline），是 QQ 账号登录态的权威信号。
  *
- * 关键假设：「ws open = 已登录」是 NapCat 的行为，不是本仓库保证的。若该假设失效，
- * 误 connected() 后最多一个心跳间隔（默认 30s）就会收到 online:false 重新置 down，
+ * heartbeat（meta_event/heartbeat）只用于 liveness：首次到达时记一次 info、WS open 后
+ * 迟迟收不到时 warn-once，不再用它的 status.online 当登录态（NotRainMeow 里那是实例生命周期，
+ * 账号被踢仍可能为 true）。
+ *
+ * 关键假设：「ws open = 已登录」是后端的行为，不是本仓库保证的。若该假设失效，
+ * 误 connected() 后最多等到下一条 bot_status offline 就会重新置 down，
  * 而 downSince 不重置，所以最坏只是一条误恢复推送、不会重复告警。
- * 也因此不在「open 后等首个心跳确认」才置 up：那会让 NapCat 配 heartInterval<=0 时
- * 纯靠 L1 的恢复路径永远不可达。
+ * 也因此不在「open 后等首个 bot_status 确认」才置 up：那会让纯靠 L1 的恢复路径永远不可达。
  *
  * 本文件上半部分是纯函数（不碰 config / 定时器 / 网络），便于单测。
  */
 import { config } from "../config.js";
 import { logger } from "../logger.js";
 import { errorText } from "../errors.js";
-import type { HeartbeatEvent } from "../napcat/types.js";
+import type { HeartbeatEvent } from "../onebot/types.js";
 
 /** 告警状态：downSince 是最后一次「开始不可用」的时刻（重复断开不重置）。 */
 export type AlertState = { downSince: number | null; lastAlertAt: number | null };
@@ -85,7 +88,7 @@ function hostOf(url: string): string {
 const LIVENESS_WINDOW_MS = 60_000;
 
 export class AlertWatcher {
-  // 构造即视为尚未连上：进程启动时 NapCat 可能已经挂掉。
+  // 构造即视为尚未连上：进程启动时后端可能已经挂掉。
   private state: AlertState = { downSince: Date.now(), lastAlertAt: null };
   private timer: NodeJS.Timeout | null = null;
   private livenessTimer: NodeJS.Timeout | null = null;
@@ -99,16 +102,16 @@ export class AlertWatcher {
   constructor(private readonly sink: AlertSink) {}
 
   /**
-   * 起 tick。间隔按启动时的静默期算出（静默期复用 NAPCAT_HEARTBEAT_TIMEOUT_MS，
+   * 起 tick。间隔按启动时的静默期算出（静默期复用 ONEBOT_HEARTBEAT_TIMEOUT_MS，
    * 热改只影响判定阈值、不改检查粒度）。
    */
   start(): void {
-    const offlineAfterMs = config.napcat.heartbeatTimeoutMs;
+    const offlineAfterMs = config.onebot.heartbeatTimeoutMs;
     const interval = Math.max(1000, Math.min(15000, Math.floor(offlineAfterMs / 4)));
     this.timer = setInterval(() => this.tick(), interval);
   }
 
-  /** L1 恢复证据：WS open 或 heartbeat 报 online。 */
+  /** L1 恢复证据：WS open 或 bot_status online。 */
   connected(): void {
     if (this.disposed) return;
     this.armLiveness();
@@ -124,8 +127,8 @@ export class AlertWatcher {
   }
 
   /**
-   * L2：处理一条 heartbeat。严格单边——online 为 true 才算恢复、false 才算断开，
-   * 字段缺失就当没表态（恢复证据不足时宁可沉默，L1 是独立证据源）。
+   * heartbeat 只做 liveness：首次到达记 info 并清掉 60s 观察窗；
+   * 不再读 status.online 判 up/down（那是实例生命周期，不是登录态）。
    */
   noteHeartbeat(event: HeartbeatEvent): void {
     if (this.disposed) return;
@@ -133,11 +136,15 @@ export class AlertWatcher {
       this.heartbeatSeen = true;
       this.clearLiveness();
       const interval = typeof event.interval === "number" ? `（间隔 ${event.interval}ms）` : "";
-      logger.info(`[alert] 已收到 NapCat 心跳${interval}`);
+      logger.info(`[alert] 已收到后端心跳${interval}`);
     }
-    const online = event.status?.online;
-    if (online === true) this.connected();
-    else if (online === false) this.disconnected();
+  }
+
+  /** L2：NotRainMeow 的 notice/bot_status——账号登录态的权威信号。 */
+  noteBotStatus(online: boolean): void {
+    if (this.disposed) return;
+    if (online) this.connected();
+    else this.disconnected();
   }
 
   /** 清定时器；不告警（正常停服时 close 回调仍会来，不能因此推一条假告警）。 */
@@ -155,12 +162,12 @@ export class AlertWatcher {
    */
   async test(): Promise<void> {
     await this.sink({
-      title: "NapCat 告警测试",
+      title: "NotRainMeow 告警测试",
       message: [
         "手动触发（管理员 /警报）",
         `服务器：${hostOf(config.alert.ntfyUrl)}`,
         "自动告警：已启用",
-        `静默期：${config.napcat.heartbeatTimeoutMs}ms`,
+        `静默期：${config.onebot.heartbeatTimeoutMs}ms`,
         `重复间隔：${config.alert.repeatMs > 0 ? `${config.alert.repeatMs}ms` : "关闭"}`,
       ].join("\n"),
       priority: 5,
@@ -171,7 +178,7 @@ export class AlertWatcher {
     if (this.disposed) return;
     // 每轮现读：`/重载` 改阈值与重复间隔后立刻生效。
     const { state, alert } = noteTick(this.state, Date.now(), {
-      offlineAfterMs: config.napcat.heartbeatTimeoutMs,
+      offlineAfterMs: config.onebot.heartbeatTimeoutMs,
       repeatMs: config.alert.repeatMs,
     });
     this.state = state;
@@ -183,13 +190,13 @@ export class AlertWatcher {
     const input =
       alert.kind === "down"
         ? {
-            title: "NapCat 离线",
-            message: `NapCat 已连续 ${formatDuration(alert.downMs)} 不可用，进程仍在自动重连。`,
+            title: "NotRainMeow 离线",
+            message: `NotRainMeow 已连续 ${formatDuration(alert.downMs)} 不可用（连接断开或账号离线）。`,
             priority: 5 as const,
           }
         : {
-            title: "NapCat 已恢复",
-            message: `NapCat 已恢复连接（本次断开 ${formatDuration(alert.downMs)}）。`,
+            title: "NotRainMeow 已恢复",
+            message: `NotRainMeow 已恢复（本次不可用 ${formatDuration(alert.downMs)}）。`,
             priority: 3 as const,
           };
     this.sink(input)
@@ -205,7 +212,7 @@ export class AlertWatcher {
       });
   }
 
-  /** 首次 WS open 后开始 60s 观察窗：期间没有 heartbeat 就警告一次 L2 退化。 */
+  /** 首次 WS open 后开始 60s 观察窗：期间没有 heartbeat 就警告一次（liveness 缺信号）。 */
   private armLiveness(): void {
     if (this.heartbeatSeen || this.livenessWarned || this.livenessTimer) return;
     this.livenessTimer = setTimeout(() => {
@@ -213,7 +220,7 @@ export class AlertWatcher {
       if (this.heartbeatSeen || this.livenessWarned) return;
       this.livenessWarned = true;
       logger.warn(
-        "[alert] WS 已连接但 60s 内未收到 NapCat 心跳：离线告警退化为只监控连接层（heartbeat 未推送或不支持）",
+        "[alert] WS 已连接但 60s 内未收到后端心跳（heartbeat 未推送或不支持）",
       );
     }, LIVENESS_WINDOW_MS);
   }

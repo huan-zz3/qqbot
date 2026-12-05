@@ -321,22 +321,22 @@ export function buildConfig() {
     proxy: {
       url: str("PROXY_URL"),
     },
-    // NapCat 正向 WS 连接（NapCat 是服务端）与各种超时/节流。
-    napcat: {
-      url: str("NAPCAT_WS_URL", "ws://127.0.0.1:3001"),
-      token: str("NAPCAT_TOKEN"),
-      reconnectMs: num("NAPCAT_RECONNECT_MS", 3000),
-      heartbeatTimeoutMs: num("NAPCAT_HEARTBEAT_TIMEOUT_MS", 30000),
-      actionTimeoutMs: num("NAPCAT_ACTION_TIMEOUT_MS", 15000),
+    // NotRainMeow / OneBot v11 正向 WS 连接（服务端在 bot 侧连接）与各种超时/节流。
+    onebot: {
+      url: str("ONEBOT_WS_URL", "ws://127.0.0.1:3001"),
+      token: str("ONEBOT_TOKEN"),
+      reconnectMs: num("ONEBOT_RECONNECT_MS", 3000),
+      heartbeatTimeoutMs: num("ONEBOT_HEARTBEAT_TIMEOUT_MS", 30000),
+      actionTimeoutMs: num("ONEBOT_ACTION_TIMEOUT_MS", 15000),
       // 相邻两发的基础间隔（毫秒）。
-      sendIntervalMs: num("NAPCAT_SEND_INTERVAL_MS", 800),
+      sendIntervalMs: num("ONEBOT_SEND_INTERVAL_MS", 800),
       // 叠加在基础间隔之上的随机抖动上界（毫秒），实际间隔 = 基础 + 0~该值；0 表示关闭抖动。
-      sendJitterMs: num("NAPCAT_SEND_JITTER_MS", 400),
+      sendJitterMs: num("ONEBOT_SEND_JITTER_MS", 400),
     },
-    // 离线告警：NapCat 不可用时推送到 ntfy（手机 App 弹窗）。独立 HTTP 出口、不经过 NapCat，
-    // 所以 NapCat 挂了也发得出去。ALERT_ENABLED 是启动期开关（组件实例启动期创建，需重启）；
+    // 离线告警：后端不可用时推送到 ntfy（手机 App 弹窗）。独立 HTTP 出口、不经过后端，
+    // 所以后端挂了也发得出去。ALERT_ENABLED 是启动期开关（组件实例启动期创建，需重启）；
     // 其余键调用时现读，热生效。
-    // 告警静默期复用 NAPCAT_HEARTBEAT_TIMEOUT_MS（同一阈值同时是 WS pong 超时），不另设键。
+    // 告警静默期复用 ONEBOT_HEARTBEAT_TIMEOUT_MS（同一阈值同时是 WS pong 超时），不另设键。
     alert: {
       enabled: bool("ALERT_ENABLED", false),
       // ntfy 服务地址；换自建只改这里。
@@ -452,7 +452,7 @@ export function buildConfig() {
     },
     // 语音合成（MiniMax TTS）：模型在某行写 [语音] / [语音:情绪] 时把该行合成语音发出。
     // 启用时缺 VOICE_API_KEY / VOICE_VOICE_ID 等必填项会报错（校验见 config-validate.ts）。
-    // 发送依赖 NapCat 侧 ffmpeg 把 mp3 转成 silk。
+    // 发送依赖后端（NotRainMeow）侧把 mp3 转成 silk。
     voice: {
       enabled: bool("VOICE_ENABLED", false),
       apiKey: str("VOICE_API_KEY"),
@@ -545,8 +545,8 @@ export function buildConfig() {
       maxOutputChars: num("AGENT_CLIENT_MAX_OUTPUT_CHARS", 20000),
       // 发给群友的客户端压缩包（绝对路径）。
       file: str("AGENT_CLIENT_FILE"),
-      // 给 NapCat 容器下载压缩包用的本机地址（宿主机网桥 IP）。
-      fileHost: str("AGENT_CLIENT_FILE_HOST", "172.26.0.1"),
+      // 给后端下载压缩包用的本机地址。
+      fileHost: str("AGENT_CLIENT_FILE_HOST", "127.0.0.1"),
       filePort: num("AGENT_CLIENT_FILE_PORT", 7803),
       // 构建进 exe 的入口地址，形如 tcp://host:port；仅用于校验与文档。
       endpoint: str("AGENT_CLIENT_ENDPOINT"),
@@ -852,4 +852,12 @@ export function applyConfig(next: Config): void {
 /** 最近一次 buildConfig 的非法值说明与用到的键（重载时 usedKeys 用于算 unknown）。 */
 export function configBuildMeta(): { issues: string[]; usedKeys: Set<string> } {
   return { issues: [...issues], usedKeys: new Set(usedKeys) };
+}
+
+/**
+ * 返回 process.env 里遗留的旧后端环境变量键（`NAPCAT_` 前缀）。
+ * 仅用于启动时的迁移防呆提示，读取/兼容逻辑一律不看旧键。
+ */
+export function legacyBackendEnvKeys(): string[] {
+  return Object.keys(process.env).filter((key) => key.startsWith("NAPCAT_")).sort();
 }

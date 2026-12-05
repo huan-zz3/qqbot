@@ -81,7 +81,7 @@ export type AgentClientServerOptions = {
   /** 客户端 psh 超时上限；模型传入的 timeout_ms 会被钳到这个值。 */
   pshTimeoutMs: number;
   maxOutputChars: number;
-  /** 静态文件服务地址，只用于拼给 NapCat 的下载 URL。 */
+  /** 静态文件服务地址，只用于拼给后端的下载 URL。 */
   fileHost: string;
   filePort: number;
   file: string;
@@ -208,7 +208,7 @@ export class AgentClientServer implements AgentClient {
     return { ok: true };
   }
 
-  /** NapCat 从容器里下载客户端压缩包用的 URL。 */
+  /** 后端下载客户端压缩包用的 URL。 */
   fileUrl(): string {
     return `http://${this.options.fileHost}:${this.options.filePort}/${encodeURIComponent(this.clientFileName)}`;
   }

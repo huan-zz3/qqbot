@@ -15,7 +15,7 @@ process.env.BOT_NAME = "小猫";
 process.env.BOT_GROUPS = "600";
 process.env.DEEPSEEK_API_KEY = "test-key";
 process.env.GATE_GROUP_DEBOUNCE_MS = "30";
-process.env.NAPCAT_SEND_INTERVAL_MS = "0";
+process.env.ONEBOT_SEND_INTERVAL_MS = "0";
 process.env.LOG_LEVEL = "silent";
 // 共享窗口设为 2；不设 DECIDER_USER_CONTEXT_MESSAGES（默认 0）。
 process.env.HISTORY_CONTEXT_MESSAGES = "2";

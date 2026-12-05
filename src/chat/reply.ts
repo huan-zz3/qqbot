@@ -5,7 +5,7 @@
  * - 模型应调用终局工具 send_reply，正文走 text（每行一条消息），表情包编号走 stickers；
  *   没调但有正文时按纯文本兜底（无表情）并记 warn；聊天记录里的 [表情包：描述] 只是展示文字。
  * - send_reply 的 text 里单独一行 [语音] / [语音:情绪] 表示把该行合成语音发出（VOICE_ENABLED 开启时）。
- * - 回复里写的 @名字 由发送层变成真 @（runtime.ts -> napcat/message.js textToSegments）。
+ * - 回复里写的 @名字 由发送层变成真 @（runtime.ts -> onebot/message.js textToSegments）。
  *
  * 发送规划（planSends）：短回复逐段（逐行）发；行数超过 forwardParts（默认 5）或总字数超过
  * forwardChars（默认 300）时，第一条文本一律单独发普通消息，从第二条起合并成一条转发；
@@ -18,7 +18,7 @@
 import type { AgentClient } from "../agent-client/types.js";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
-import { FACE_IDS } from "../napcat/faces.js";
+import { FACE_IDS } from "../onebot/faces.js";
 import { chatWithTools, type ChatMessage, type Tool, type ToolDefinition, type ToolGroup } from "../llm/chat.js";
 import { supportsTags } from "../llm/tts.js";
 import type { OpenCodeAgent } from "../opencode/agent.js";
@@ -487,7 +487,7 @@ export function openCodeTool(
 
 /**
  * 构造挂给模型的 send_client 工具：把远程排查用的 Windows 客户端压缩包发到当前会话。
- * 发送本身由 runtime 注入（用当前会话的 target 调 NapCat 上传），这里只负责调用与回传文本；
+ * 发送本身由 runtime 注入（用当前会话的 target 调后端上传），这里只负责调用与回传文本；
  * 失败时抛出，由工具循环转成给模型的错误文本（runTool 已统一处理）。
  * @param options.fileName 压缩包文件名，用于描述里说明发的是什么。
  * @param options.send 实际发送动作；返回一段给模型看的说明文本。

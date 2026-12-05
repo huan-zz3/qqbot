@@ -1,8 +1,8 @@
 /**
  * 客户端压缩包的只读静态服务。
  *
- * 为什么需要它：NapCat 跑在 Docker 里，容器看不到宿主机路径，`upload_*_file` 只能吃 URL；
- * 所以 bot 自己起一个只暴露单一文件的小服务，让 NapCat 从容器内下载。
+ * 为什么需要它：`upload_*_file` 的 file 只能是 URL，后端需要能通过 HTTP 取到该文件；
+ * 所以 bot 自己起一个只暴露单一文件的小服务，供后端按 URL 下载。
  * 只认 `GET/HEAD /<basename>`，其余路径一律 404——不列目录、不暴露所在目录里的其他文件。
  */
 import { createReadStream, statSync } from "node:fs";
@@ -13,7 +13,7 @@ import { errorText } from "../errors.js";
 import { logger } from "../logger.js";
 
 export type ClientFileServerOptions = {
-  /** 绑定地址：NapCat 容器能访问到的宿主机网桥 IP（默认 172.26.0.1）。 */
+  /** 绑定地址：后端能访问到的本机地址（默认 127.0.0.1）。 */
   host: string;
   port: number;
   /** 唯一允许下载的文件（绝对路径）。 */
@@ -99,7 +99,7 @@ export class ClientFileServer {
     }
     const stream = createReadStream(this.file);
     stream.on("error", (error) => {
-      // 头已经发出，无法改状态码；只能记日志并切断连接，避免 NapCat 收到半个 zip 当成功。
+      // 头已经发出，无法改状态码；只能记日志并切断连接，避免后端收到半个 zip 当成功。
       logger.warn(`agent-client 读取客户端压缩包失败：${errorText(error)}`);
       res.destroy(error);
     });

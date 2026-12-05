@@ -100,6 +100,25 @@ test("market faces are resent as mface", async () => {
   assert.deepEqual(segment, { type: "mface", data: { emoji_id: "e1", emoji_package_id: 7, key: "k", summary: "[嘻嘻]" } });
 });
 
+// NotRainMeow 下商城表情以 image+emoji_id 下发：去重键必须是 mface:<emoji_id>，
+// 首次收藏仍会下载识图，但重发时重建 mface 字段（不依赖本地文件）。
+test("image+emoji_id is collected under mface:<emoji_id> and resent as mface", async () => {
+  downloads = 0;
+  const { instance } = await store();
+  const face = {
+    type: "image",
+    data: { file: "g.gif", url: "https://img.example/g.gif", emoji_id: "e9", emoji_package_id: 7, key: "k", summary: "[嘿]" },
+  };
+  assert.equal(await instance.observe(face), "猫猫叹气");
+  const [sticker] = instance.list();
+  assert.equal(sticker!.key, "mface:e9");
+  assert.equal(downloads, 1);
+  assert.deepEqual(await instance.toSegment(sticker!), {
+    type: "mface",
+    data: { emoji_id: "e9", emoji_package_id: 7, key: "k", summary: "[嘿]" },
+  });
+});
+
 // 上限为 2：a 出现两次、b/c 各一次后收藏满 3 张，淘汰评分最低的 b；
 // 期望只保留 image:a.gif 与 image:c.gif，且磁盘上删掉了 b 的文件（剩 2 个 .gif）。
 test("evicts the least used sticker and its file when full", async () => {
@@ -228,6 +247,34 @@ test("promotes an archived mface without downloading", async () => {
     emoji_package_id: 7,
     key: "k",
     summary: "[嘻嘻]",
+  });
+});
+
+// image+emoji_id 的归档提升同理：按当前段重建 mface 字段，不下载 gif。
+test("promotes an archived image+emoji_id sticker without downloading", async () => {
+  const { instance } = await store(1, async () => "猫猫叹气");
+  const face = (id: string) => ({
+    type: "image",
+    data: {
+      file: `${id}.gif`,
+      url: `https://img.example/${id}.gif`,
+      emoji_id: id,
+      emoji_package_id: 7,
+      key: id,
+      summary: "[嘿]",
+    },
+  });
+  await instance.observe(face("e1"));
+  await instance.observe(face("e2")); // e1 进归档
+  const before = downloads;
+  assert.equal(await instance.observe(face("e1")), "猫猫叹气");
+  assert.equal(downloads, before); // 提升 image+emoji_id 不下载
+  const promoted = instance.list().find((sticker) => sticker.key === "mface:e1")!;
+  assert.deepEqual((await instance.toSegment(promoted)).data, {
+    emoji_id: "e1",
+    emoji_package_id: 7,
+    key: "e1",
+    summary: "[嘿]",
   });
 });
 

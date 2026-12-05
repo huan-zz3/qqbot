@@ -21,9 +21,9 @@ import { noul, type DeciderQuestions, type DeciderState } from "../decider/quest
 import { config } from "../config.js";
 import type { Decider } from "../decider/client.js";
 import { logger } from "../logger.js";
-import type { NapcatClient } from "../napcat/client.js";
-import { renderSegments, textSegment, toSegments } from "../napcat/message.js";
-import type { MessageEvent, Segment } from "../napcat/types.js";
+import type { OneBotClient } from "../onebot/client.js";
+import { renderSegments, textSegment, toSegments } from "../onebot/message.js";
+import type { MessageEvent, Segment } from "../onebot/types.js";
 import type { ModerationHandoff } from "./handoff.js";
 
 /** 三个管理操作名；同时用作 decider 问题名与分数键。 */
@@ -43,7 +43,7 @@ export type ModerationOp = {
  * decider 为 undefined（未配置 DECIDER_API_KEY）时群管理不生效；power 关闭（管理员发 /停止）时跳过。
  */
 export type ModerationDeps = {
-  client: Pick<NapcatClient, "selfId" | "sendMessage" | "callAction" | "deleteMsg" | "setGroupBan">;
+  client: Pick<OneBotClient, "selfId" | "sendMessage" | "callAction" | "deleteMsg" | "setGroupBan">;
   decider: Decider | undefined;
   power?: { readonly on: boolean };
   // 命中一条消息后据此标记，聊天运行时查同一对象以跳过对应批次的 AI 回复；未启用该项时为 undefined。

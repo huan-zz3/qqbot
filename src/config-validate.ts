@@ -355,8 +355,8 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
   }
 
   // 发送节流：基础间隔与随机抖动上界都必须非负（负数会让等待时间倒挂）。
-  if (!(cfg.napcat.sendIntervalMs >= 0)) errors.push(`NAPCAT_SEND_INTERVAL_MS 不能为负数（当前 ${cfg.napcat.sendIntervalMs}）`);
-  if (!(cfg.napcat.sendJitterMs >= 0)) errors.push(`NAPCAT_SEND_JITTER_MS 不能为负数（当前 ${cfg.napcat.sendJitterMs}）`);
+  if (!(cfg.onebot.sendIntervalMs >= 0)) errors.push(`ONEBOT_SEND_INTERVAL_MS 不能为负数（当前 ${cfg.onebot.sendIntervalMs}）`);
+  if (!(cfg.onebot.sendJitterMs >= 0)) errors.push(`ONEBOT_SEND_JITTER_MS 不能为负数（当前 ${cfg.onebot.sendJitterMs}）`);
 
   // 离线告警：只在启用时校验。topic/token 是秘密，校验失败只描述错误、绝不回显值
   // （本仓库会把这些文案打进日志与 /重载 回复）。url 不是秘密，可以回显。

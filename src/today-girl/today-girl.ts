@@ -9,8 +9,8 @@
  */
 import { config } from "../config.js";
 import { logger } from "../logger.js";
-import { textSegment } from "../napcat/message.js";
-import type { MessageEvent, Segment } from "../napcat/types.js";
+import { textSegment } from "../onebot/message.js";
+import type { MessageEvent, Segment } from "../onebot/types.js";
 import { buildFallbackPrompt, runDirector as runDirectorImpl } from "../gen/director.js";
 import type { TagLibrary, TagRecipe } from "../gen/tags.js";
 import { dayKey, shanghaiMinutes, slotIndexOf } from "./day.js";

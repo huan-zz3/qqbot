@@ -1,7 +1,7 @@
 /**
  * ntfy.ts —— 把一条告警推到 ntfy（手机 App 弹窗）。
  *
- * 独立 HTTP 出口、不经过 NapCat，所以 NapCat 挂了也发得出去。
+ * 独立 HTTP 出口、不经过后端，所以后端挂了也发得出去。
  * 失败一律抛错，由调用方记日志：不重试、不降级、不伪造成功。
  */
 import { fetch as undiciFetch } from "undici";

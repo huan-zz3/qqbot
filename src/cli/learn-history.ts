@@ -1,28 +1,43 @@
 /**
- * learn-history.ts —— 停机后从 NapCat 历史记录补学长期记忆的一次性 CLI
+ * learn-history.ts —— 停机后从 OneBot 历史记录补学长期记忆的一次性 CLI
  *
  * 用法：`pnpm learn-history [条数]`（默认 60 条）。运行前先停掉 bot：运行期的
  * 记忆整理会在它退出 flush 时覆盖本脚本写入的内容。
- * 流程：连上 NapCat（只主动调接口、不消费推送事件）→ 取 bot 自己的 QQ 号 →
+ * 流程：连上 OneBot 后端（只主动调接口、不消费推送事件）→ 取 bot 自己的 QQ 号 →
  * 按白名单逐个私聊/群拉取历史 → 转成 ChatRecord → 交给 MemoryStore 整理记忆
  * → flush 落盘 → 断开退出。复用与运行期相同的 config 与 data/memory.json。
  */
-import { config } from "../config.js";
+import { config, legacyBackendEnvKeys } from "../config.js";
+import { logger } from "../logger.js";
 import { MemoryStore } from "../chat/memory.js";
 import type { ChatRecord } from "../chat/history.js";
 import { completeJson } from "../llm/chat.js";
-import { NapcatClient } from "../napcat/client.js";
-import { renderSegments, toSegments } from "../napcat/message.js";
-import type { MessageEvent } from "../napcat/types.js";
+import { OneBotClient } from "../onebot/client.js";
+import { renderSegments, toSegments } from "../onebot/message.js";
+import type { MessageEvent } from "../onebot/types.js";
 import { installProxy } from "../proxy.js";
 
-// 一次性脚本：从白名单会话的近期 NapCat 历史补学记忆。先停掉 bot，
+// 旧后端环境变量（NAPCAT_*）防呆：无 ONEBOT_WS_URL 时直接拒绝运行。
+const legacyBackend = legacyBackendEnvKeys();
+if (legacyBackend.length > 0) {
+  if (!process.env.ONEBOT_WS_URL) {
+    logger.error(
+      `检测到旧后端环境变量（NAPCAT_*）：${legacyBackend.join(", ")}。请改用 ONEBOT_WS_URL / ONEBOT_TOKEN 等 ONEBOT_* 键后重试。`,
+    );
+    process.exit(1);
+  }
+  logger.warn(
+    `检测到旧后端环境变量（NAPCAT_*）：${legacyBackend.join(", ")}，它们已被忽略；请迁移到 ONEBOT_* 键。`,
+  );
+}
+
+// 一次性脚本：从白名单会话的近期 OneBot 历史补学记忆。先停掉 bot，
 // 否则它自己的记忆整理会把这里写入的内容覆盖掉。
 // 拉取条数：命令行第一个参数，默认 60。
 const COUNT = Number(process.argv[2] ?? 60);
 
 // 事件回调传空：本脚本只主动调用接口，不消费推送。
-const client = new NapcatClient(() => undefined);
+const client = new OneBotClient(() => undefined);
 // 整理记忆会用 DeepSeek 出网，先安装代理；留空则直连。
 installProxy(config.proxy.url);
 client.connect();
@@ -37,7 +52,7 @@ const memory = new MemoryStore(config.memory.file, completeJson);
 await memory.load();
 
 /**
- * 把 NapCat 消息事件转成运行期的 ChatRecord 格式。
+ * 把 OneBot 消息事件转成运行期的 ChatRecord 格式。
  * 名字优先取群名片、再退到昵称、最后用 QQ 号；bot 自己的消息用配置的 bot 名。
  */
 function toRecords(messages: MessageEvent[]): ChatRecord[] {

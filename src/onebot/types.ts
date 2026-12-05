@@ -18,7 +18,7 @@ export type Segment = {
   data: Record<string, unknown>;
 };
 
-/** 消息发送者信息（NapCat 在消息事件的 sender 字段附带）。 */
+/** 消息发送者信息（OneBot v11 在消息事件的 sender 字段附带）。 */
 export type Sender = {
   /** 发送者 QQ 号。 */
   user_id: number;
@@ -33,7 +33,7 @@ export type Sender = {
 /**
  * 消息事件：一条收/发到的新消息。
  * message_type 区分群聊与私聊，group_id 仅群聊存在；message 可能是段数组或字符串，
- * 本项目 NapCat 配置为数组格式，字符串形式只作兜底（见 message.ts 的 toSegments）。
+ * 本项目 NotRainMeow 配置为数组格式（messageFormat=array），字符串形式只作兜底（见 message.ts 的 toSegments）。
  */
 export type MessageEvent = {
   /** 事件类型，固定为 "message"。 */
@@ -61,7 +61,7 @@ export type MessageEvent = {
 };
 
 /**
- * 群成员增加通知事件（OneBot notice/group_increase）：有成员加入群时由 NapCat 推送。
+ * 群成员增加通知事件（OneBot notice/group_increase）：有成员加入群时由后端推送。
  * sub_type 为 approve（管理员同意加群）/ invite（被邀请）；operator_id 是批准或邀请的人。
  * 只保留入群欢迎用到的字段。
  */
@@ -85,8 +85,26 @@ export type GroupIncreaseEvent = {
 };
 
 /**
- * NapCat 的 meta_event/heartbeat：status.online 取自 core.selfInfo.online（`?? true` 兜底）。
- * NapCat 默认每 30s 推一次；interval 是事件自报的心跳间隔（毫秒），用于核对 L2 的时效。
+ * notice/bot_status：NotRainMeow 推送的 QQ 账号登录态变化，是告警 L2 的权威信号。
+ * 形如 {post_type:"notice",notice_type:"bot_status",sub_type:"online"|"offline",user_id:self_id}。
+ */
+export type BotStatusEvent = {
+  /** 事件类型，固定为 "notice"。 */
+  post_type: "notice";
+  /** 通知类型，固定为 "bot_status"。 */
+  notice_type: "bot_status";
+  /** 登录态：online 上线 / offline 离线。 */
+  sub_type: "online" | "offline";
+  /** 该账号的 QQ 号（即 bot 自己）。 */
+  user_id: number;
+  /** 事件时间（Unix 秒），可选。 */
+  time?: number;
+};
+
+/**
+ * meta_event/heartbeat：NotRainMeow 的 status.online 表示实例生命周期，并非 QQ 登录态
+ * （登录态请看 notice/bot_status）。默认每 30s 推一次；本仓库只用它做 liveness。
+ * interval 是事件自报的心跳间隔（毫秒）。
  */
 export type HeartbeatEvent = {
   post_type: "meta_event";
@@ -122,7 +140,7 @@ export type ActionResponse<T = unknown> = {
   retcode: number;
   /** 响应数据，结构随 action 而定。 */
   data: T;
-  /** 失败描述；不同 NapCat 版本填充的字段不同（client.ts 按 wording/message/msg 依次回退）。 */
+  /** 失败描述；不同 OneBot 实现填充的字段不同（client.ts 按 wording/message/msg 依次回退）。 */
   message?: string;
   /** 失败描述别名，同 message。 */
   msg?: string;
@@ -160,8 +178,21 @@ export function isGroupIncreaseEvent(event: OneBotEvent): event is GroupIncrease
 }
 
 /**
- * 类型守卫：从任意事件中筛出心跳（供 index.ts 转交离线告警）。
- * 只判两个类型字段；status.online 的缺失由消费方按「不表态」处理（不猜 up/down）。
+ * 类型守卫：从任意事件中筛出账号登录态通知（notice/bot_status，供 index.ts 转交离线告警）。
+ * 要求 post_type 为 "notice"、notice_type 为 "bot_status"，且 sub_type 只能是 online / offline；
+ * 字段缺失或取值异常一律不认，避免脏事件误判登录态。
+ */
+export function isBotStatusEvent(event: OneBotEvent): event is BotStatusEvent {
+  return (
+    event.post_type === "notice" &&
+    event.notice_type === "bot_status" &&
+    (event.sub_type === "online" || event.sub_type === "offline")
+  );
+}
+
+/**
+ * 类型守卫：从任意事件中筛出心跳（供 index.ts 转交离线告警做 liveness）。
+ * 只判两个类型字段；status.online 不再作为登录态依据。
  */
 export function isHeartbeatEvent(event: OneBotEvent): event is HeartbeatEvent {
   return event.post_type === "meta_event" && event.meta_event_type === "heartbeat";

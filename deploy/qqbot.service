@@ -2,7 +2,7 @@
 #   sudo install -m 644 deploy/qqbot.service /etc/systemd/system/ && sudo systemctl enable --now qqbot
 [Unit]
 Description=qqbot: decider decides, deepseek-flash replies
-After=network-online.target docker.service
+After=network-online.target
 Wants=network-online.target
 
 [Service]

@@ -48,7 +48,7 @@ const PLACEHOLDERS: Record<string, string> = {
 
 /**
  * 把事件里的 message 字段统一成消息段数组。
- * NapCat 配置为 messagePostFormat: "array" 时已是数组；字符串（CQ 码文本）只作兜底，
+ * NotRainMeow 默认 messageFormat=array，消息已是数组；字符串（CQ 码文本）只作兜底，
  * 整体包成一个 text 段——本项目不解析 CQ 码。
  * @param message 事件里的 message 字段（数组、字符串或缺失）
  * @returns 消息段数组；无效输入返回空数组（调用方可直接遍历）
@@ -192,12 +192,16 @@ export function renderSegments(segments: Segment[], ctx: RenderContext): string 
 
 /**
  * 判断一个段是否为「表情包」：mface（商城/收藏表情）一律算；
- * image 段中 sub_type=1（收藏表情）或 summary 为 [动画表情] 的也算。
+ * image 段带 emoji_id（NotRainMeow 下商城表情以 image+emoji_id 下发）、
+ * sub_type=1（收藏表情）或 summary 为 [动画表情] 的也算；普通 image 仍为 false。
  * 决定渲染标签（表情包/图片）与入站处理走 stickers 还是 images。
  */
 export function isSticker(segment: Segment): boolean {
   if (segment.type === "mface") return true;
-  return segment.type === "image" && (Number(segment.data.sub_type) === 1 || segment.data.summary === "[动画表情]");
+  if (segment.type !== "image") return false;
+  const emojiId = segment.data.emoji_id;
+  if (emojiId !== undefined && emojiId !== null && String(emojiId)) return true;
+  return Number(segment.data.sub_type) === 1 || segment.data.summary === "[动画表情]";
 }
 
 /** 消息里是否 @ 了 bot 自己；selfId 未知（尚未取到登录信息）时返回 false，避免误判。 */

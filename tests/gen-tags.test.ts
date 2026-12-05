@@ -1,7 +1,7 @@
 /**
  * gen-tags.test.ts —— 标签库采样器（src/gen/tags.ts）单元测试。
  *
- * 用真实的 v8 资产（/tmp/opencode/v8/女性人物描述标签库_v8）做四配方抽样与格式/白名单断言；
+ * 用真实的 v8 资产（仓库内 v8 资产（assets/today-girl-v8，含 library_v8/））做四配方抽样与格式/白名单断言；
  * 用「复制真库到 os.tmpdir() 再改坏」的方式构造坏数据（缺 axes.json、CSV 表头缺列、00_ 前缀文件）。
  * 覆盖：tags 首尾、zh 首尾与中文外壳、negative、同 seed 可复现、配方外轴的标签不出现、
  * BOM 剥离（第一个 CSV 带 BOM，未剥离则表头缺「轴」直接报错）、坏目录抛 TagLibraryError。
@@ -14,8 +14,8 @@ import { test, type TestContext } from "node:test";
 
 import { loadTagLibrary, TagLibraryError, type TagRecipe } from "../src/gen/tags.js";
 
-/** 真实资产目录（未跟随仓库副本漂移的原始解包目录）。 */
-const REAL_DIR = "/tmp/opencode/v8/女性人物描述标签库_v8";
+/** 真实资产目录（仓库内 v8 资产（assets/today-girl-v8，含 library_v8/））。 */
+const REAL_DIR = join(process.cwd(), "assets", "today-girl-v8");
 const RECIPES: TagRecipe[] = ["photo", "portrait", "fullbody", "scene"];
 const EN_TAIL = "best quality, highres, detailed face, natural skin texture";
 /** 不应出现在任何配方输出里的轴。 */

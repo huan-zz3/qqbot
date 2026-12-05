@@ -14,7 +14,7 @@ import { ClientFileServer } from "./agent-client/file-server.js";
 import { AgentClientServer } from "./agent-client/server.js";
 import { pushNtfy } from "./alert/ntfy.js";
 import { AlertWatcher } from "./alert/watch.js";
-import { config, configBuildMeta } from "./config.js";
+import { config, configBuildMeta, legacyBackendEnvKeys } from "./config.js";
 import { validateConfig } from "./config-validate.js";
 import { ChatRuntime, MEDIA_WAIT_MS } from "./chat/runtime.js";
 import { extractRar } from "./chat/extract-rar.js";
@@ -39,8 +39,8 @@ import { VISION_MODEL, describeImage } from "./llm/vision.js";
 import { logger } from "./logger.js";
 import { ModerationHandoff } from "./moderation/handoff.js";
 import { Moderation } from "./moderation/moderation.js";
-import { NapcatClient } from "./napcat/client.js";
-import { isGroupIncreaseEvent, isHeartbeatEvent, isMessageEvent } from "./napcat/types.js";
+import { OneBotClient } from "./onebot/client.js";
+import { isBotStatusEvent, isGroupIncreaseEvent, isHeartbeatEvent, isMessageEvent } from "./onebot/types.js";
 import { OpenCodeAgent } from "./opencode/agent.js";
 import { parseDirs, type DirEntry } from "./opencode/dirs.js";
 import { installProxy } from "./proxy.js";
@@ -53,6 +53,20 @@ import { TodayGirl } from "./today-girl/today-girl.js";
 import { Welcome } from "./welcome/welcome.js";
 
 async function main(): Promise<void> {
+  // 旧后端环境变量（NAPCAT_*）防呆：无 ONEBOT_WS_URL 时直接拒绝启动，避免静默连不上。
+  const legacyBackend = legacyBackendEnvKeys();
+  if (legacyBackend.length > 0) {
+    if (!process.env.ONEBOT_WS_URL) {
+      logger.error(
+        `检测到旧后端环境变量（NAPCAT_*）：${legacyBackend.join(", ")}。请改用 ONEBOT_WS_URL / ONEBOT_TOKEN 等 ONEBOT_* 键后重启。`,
+      );
+      process.exit(1);
+    }
+    logger.warn(
+      `检测到旧后端环境变量（NAPCAT_*）：${legacyBackend.join(", ")}，它们已被忽略；请迁移到 ONEBOT_* 键。`,
+    );
+  }
+
   // 最早安装代理：让后续所有 fetch（含 decider）都走 PROXY_URL；留空则直连。
   const proxyOn = installProxy(config.proxy.url);
 
@@ -218,7 +232,7 @@ async function main(): Promise<void> {
   const power = new PowerSwitch(config.bot.stateFile);
   await power.load();
 
-  // 离线告警：NapCat 不可用时推 ntfy。ALERT_ENABLED 是启动期开关（关闭时整条链不创建）。
+  // 离线告警：后端不可用时推 ntfy。ALERT_ENABLED 是启动期开关（关闭时整条链不创建）。
   // 推送失败只记日志（watch.ts 内部处理），不影响 bot 运行。
   const alerts = config.alert.enabled
     ? new AlertWatcher((input) =>
@@ -240,11 +254,16 @@ async function main(): Promise<void> {
   // 群管理命中后跳过 AI 回复的共享信号；未启用群管理、关了开关或没有 decider 时为 undefined。
   const handoff =
     decider && config.moderation.enabled && config.moderation.skipReply ? new ModerationHandoff() : undefined;
-  const client = new NapcatClient(
+  const client = new OneBotClient(
     (event) => {
-      // 心跳：只用于离线告警（L2），不再往下分发。
+      // 心跳：只用于离线告警的 liveness（L2 登录态另见 notice/bot_status），不再往下分发。
       if (isHeartbeatEvent(event)) {
         alerts?.noteHeartbeat(event);
+        return;
+      }
+      // 账号登录态：离线告警 L2 的权威信号（NotRainMeow 的 notice/bot_status）。
+      if (isBotStatusEvent(event)) {
+        alerts?.noteBotStatus(event.sub_type === "online");
         return;
       }
       // 消息事件进聊天与群管理流程；入群通知交给入群欢迎；其余事件（生命周期等）忽略。
@@ -570,7 +589,7 @@ async function main(): Promise<void> {
     ? `on(${alertHost}, repeat=${config.alert.repeatMs > 0 ? `${config.alert.repeatMs}ms` : "off"})`
     : "off";
   logger.info(
-    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} llm=${describeLlm(resolveLlm(process.env))} send_interval=${config.napcat.sendIntervalMs}+${config.napcat.sendJitterMs} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} force_reply=${forceReply} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} welcome_image=${welcomeImage} today_girl=${todayGirlLog} alert=${alert} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} power=${power.on ? "on" : "off"}`,
+    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} llm=${describeLlm(resolveLlm(process.env))} send_interval=${config.onebot.sendIntervalMs}+${config.onebot.sendJitterMs} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} force_reply=${forceReply} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} welcome_image=${welcomeImage} today_girl=${todayGirlLog} alert=${alert} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} power=${power.on ? "on" : "off"}`,
   );
 
   alerts?.start();

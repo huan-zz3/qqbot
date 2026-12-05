@@ -7,14 +7,14 @@
  * 约束/坑：
  * - 构造时即用 cron 库创建 CronJob，cron 表达式非法会在此时抛错，交由 index.ts 统一校验。
  * - fire() 与 cron 解耦，可直接调用，便于测试；逐个群独立 try/catch，单群失败不影响其余群。
- * - 发送复用 NapcatClient.sendMessage，天然继承其串行化与 NAPCAT_SEND_INTERVAL_MS 节流。
+ * - 发送复用 OneBotClient.sendMessage，天然继承其串行化与 ONEBOT_SEND_INTERVAL_MS 节流。
  */
 import { CronJob } from "cron";
 
 import type { PowerSwitch } from "../chat/power.js";
 import { logger } from "../logger.js";
-import type { NapcatClient } from "../napcat/client.js";
-import { textSegment } from "../napcat/message.js";
+import type { OneBotClient } from "../onebot/client.js";
+import { textSegment } from "../onebot/message.js";
 
 // 定时任务固定时区；用户按北京时间写 cron。（定时群发与定时执行命令共用）
 export const CRON_TIMEZONE = "Asia/Shanghai";
@@ -37,7 +37,7 @@ export function createCronJob(cron: string, onTick: () => void, label: string): 
 
 /** 定时群发的依赖：由 index.ts 组装注入。 */
 export type ScheduledMessengerDeps = {
-  client: Pick<NapcatClient, "sendMessage">; // 只用到发送能力
+  client: Pick<OneBotClient, "sendMessage">; // 只用到发送能力
   power: PowerSwitch; // /启动 /停止 开关；关闭时到点跳过
   groups: number[]; // 目标群号
   cron: string; // cron 表达式

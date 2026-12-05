@@ -18,9 +18,9 @@ import { config } from "../config.js";
 import { downloadImage } from "../chat/media.js";
 import { buildFallbackPrompt, runDirector, shouldSkipDirector } from "../gen/director.js";
 import { logger } from "../logger.js";
-import type { NapcatClient } from "../napcat/client.js";
-import { textSegment } from "../napcat/message.js";
-import type { GroupIncreaseEvent, Segment } from "../napcat/types.js";
+import type { OneBotClient } from "../onebot/client.js";
+import { textSegment } from "../onebot/message.js";
+import type { GroupIncreaseEvent, Segment } from "../onebot/types.js";
 // 仅类型引用 runtime 的投图接口（import type 在运行时被擦除，不产生循环依赖）。
 import type { ShadowImageSink } from "../chat/runtime.js";
 
@@ -44,7 +44,7 @@ export type WelcomeImageBackend = {
 
 /** 依赖注入：只列出本模块用到的客户端能力，外加可选的电源开关与生图后端。 */
 export type WelcomeDeps = {
-  client: Pick<NapcatClient, "selfId" | "sendMessage" | "callAction">;
+  client: Pick<OneBotClient, "selfId" | "sendMessage" | "callAction">;
   // 管理员 /启动 /停止 的开关；关闭时跳过。
   power?: { readonly on: boolean };
   // 欢迎图后端；缺失时只发文本（WELCOME_IMAGE_ENABLED 打开也会被校验拦在启动前）。
