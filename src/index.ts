@@ -17,6 +17,7 @@ import { AlertWatcher } from "./alert/watch.js";
 import { config, configBuildMeta, legacyBackendEnvKeys } from "./config.js";
 import { validateConfig } from "./config-validate.js";
 import { ChatRuntime, MEDIA_WAIT_MS } from "./chat/runtime.js";
+import { initTempBans, isBanned, tempBans } from "./chat/bans.js";
 import { extractRar } from "./chat/extract-rar.js";
 import { extractZip } from "./chat/extract-zip.js";
 import { FileStore, type CallAction } from "./chat/files.js";
@@ -89,6 +90,14 @@ async function main(): Promise<void> {
   const configErrors = validateConfig(config, MEDIA_WAIT_MS);
   if (configErrors.length > 0) {
     for (const message of configErrors) logger.error(message);
+    process.exit(1);
+  }
+
+  // 临时封禁落盘文件（独立于 config 的模块级状态，/重载 不会清空）。
+  try {
+    initTempBans(config.bot.tempBansFile);
+  } catch (error) {
+    logger.error(`[ban] ${(error as Error).message}`);
     process.exit(1);
   }
 
@@ -270,7 +279,7 @@ async function main(): Promise<void> {
       // 消息事件进聊天与群管理流程；入群通知交给入群欢迎；其余事件（生命周期等）忽略。
       if (isMessageEvent(event)) {
         // 封禁早于管理员判定：被封禁者（管理员除外）的消息不进历史/decider/记忆/群管理。
-        if (config.bot.bannedUsers.has(event.user_id) && !config.bot.adminUsers.has(event.user_id)) {
+        if (isBanned(event.user_id) && !config.bot.adminUsers.has(event.user_id)) {
           logger.debug(`[ban] 忽略封禁用户消息 ${event.user_id}（${event.message_type}）`);
           return;
         }
@@ -280,7 +289,7 @@ async function main(): Promise<void> {
         return;
       }
       if (isGroupIncreaseEvent(event)) {
-        if (config.bot.bannedUsers.has(event.user_id)) return;
+        if (isBanned(event.user_id)) return;
         welcome?.handle(event);
       }
     },
@@ -604,7 +613,7 @@ async function main(): Promise<void> {
       ? `on(报表群${config.news.reportGroups.size}/追踪群${config.news.trackGroups.size}, times=${config.news.reportTimes.join("/")}, track=${config.news.trackIntervalMinutes}min)`
       : "off";
   logger.info(
-    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} llm=${describeLlm(resolveLlm(process.env))} send_interval=${config.onebot.sendIntervalMs}+${config.onebot.sendJitterMs} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} force_reply=${forceReply} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} welcome_image=${welcomeImage} today_girl=${todayGirlLog} alert=${alert} news=${newsLog} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} power=${power.on ? "on" : "off"}`,
+    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} llm=${describeLlm(resolveLlm(process.env))} send_interval=${config.onebot.sendIntervalMs}+${config.onebot.sendJitterMs} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} force_reply=${forceReply} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} welcome_image=${welcomeImage} today_girl=${todayGirlLog} alert=${alert} news=${newsLog} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} temp=${tempBans().length || "off"} power=${power.on ? "on" : "off"}`,
   );
 
   alerts?.start();

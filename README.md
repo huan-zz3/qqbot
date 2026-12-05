@@ -100,7 +100,7 @@ BOT_PRIVATE_USERS=允许私聊的QQ号,逗号分隔
 
 `BOT_ADMIN_USERS` 里的 QQ 号可以在私聊里发 `/停止` 让 bot 暂停（不判断、不回复、不收藏表情包、不整理记忆），发 `/启动` 恢复；状态存在 `data/state.json`，重启后保持。进程本身不会退出，所以随时能再 `/启动`。
 
-同一个入口还提供 `/重载`（重新读取 `.env`，无需重启进程）与 `/封禁` `/解封`（维护封禁名单，直接写回 `.env` 并立即生效），见下文[「热重载与封禁」](#热重载与封禁重载封禁解封)。
+同一个入口还提供 `/重载`（重新读取 `.env`，无需重启进程）与 `/封禁` `/解封`（维护封禁名单：永久项直接写回 `.env`，`/封禁 <QQ号> <小时数>` 写临时封禁并立即生效），见下文[「热重载与封禁」](#热重载与封禁重载封禁解封)。
 
 ### 3. 运行
 
@@ -222,7 +222,8 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 | `ONEBOT_SEND_JITTER_MS` | 400 | 叠加在上述间隔之上的随机抖动上界（毫秒）：实际间隔 = `间隔 + rand(0, 抖动)`，只会变慢、不会快于基础间隔；`0` 关闭抖动。发送时现读，`/重载` 即生效 |
 | `BOT_PERSONA` | 是群里的一个 AI 群友。 | 内联身份，接在“你是「名字」，…”后面；留空则只有名字（代码不内置默认人设）。写具体些说话更有性格 |
 | `BOT_PERSONA_FILE` | | 行为准则文件路径：内容作为回复提示词的独立“必须遵守的人设与行为准则”段落，不与身份句混写；支持相对路径（相对进程启动目录），文件读不到会直接报错退出 |
-| `BOT_BANNED_USERS` | | 封禁名单（逗号分隔）：名单内用户的消息被**完全忽略**（不进会话历史/记忆/decider/群管理，@ 机器人也不回）。管理员私聊 `/封禁` `/解封` 会改写 `.env` 的同一行；不允许包含 `BOT_ADMIN_USERS` 里的账号，否则启动即报错退出 |
+| `BOT_BANNED_USERS` | | 永久封禁名单（逗号分隔）：名单内用户的消息被**完全忽略**（不进会话历史/记忆/decider/群管理，@ 机器人也不回）。管理员私聊 `/封禁` `/解封` 会改写 `.env` 的同一行；不允许包含 `BOT_ADMIN_USERS` 里的账号，否则启动即报错退出 |
+| `BOT_TEMP_BANS_FILE` | data/temp-bans.json | 临时封禁的落盘文件（JSON：`{"QQ号": 到期毫秒}`），由 `/封禁 <QQ号> <小时数>` 写入；启动时读取一次，改路径需重启才生效。文件损坏会被改名归档并记 error，`.env` 里的永久封禁名单不受影响 |
 | `GATE_GROUP_THRESHOLD` | 0.6 | 群聊发言阈值，调低更活跃 |
 | `GATE_PRIVATE_THRESHOLD` | 0.35 | 私聊发言阈值 |
 | `GATE_DIRECT_THRESHOLD` | 0.45 | 被 @ 或被回复时的阈值 |
@@ -295,11 +296,17 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 
 - `/重载` —— 重新读取 `.env`（连 `BOT_PERSONA_FILE` 指向的人设文件一起重读），无需重启进程。回复里会分别列出实际跳过的键，不会把没生效的东西说成"已生效"：
   - **立即生效**：各类阈值与防抖（`GATE_*`）、提示词（`GATE_REPLY_*`、`*_PROMPT`）、`BOT_NAME`/`BOT_PERSONA`/人设文件、`BOT_GROUPS`/`BOT_PRIVATE_USERS`/`BOT_ADMIN_USERS`/`BOT_BANNED_USERS`、`LOG_LEVEL`、`DEEPSEEK_*`、`VISION_*`、`VOICE_*`（不含 `VOICE_ENABLED`）、`MODERATION_*` 的阈值/提示词/秒数、`REPLY_*`、`FILES_MAX_FILES`、`MEMORY_LEARN_DELAY_MS`/`MEMORY_MAX_FACTS`、`*_CONTEXT_MESSAGES`、`STICKERS_PROMPT_LIMIT`、工具轮数上限——凡"每次用到时才读配置"的项。
-  - **需重启才完整生效**：连接与端点（`ONEBOT_WS_URL`/`ONEBOT_TOKEN`、`DECIDER_*`、`SEARCH_MCP_*`、`PROXY_URL`）、会拉子进程/监听的 `OPENCODE_*` 与 `AGENT_CLIENT_*`、`STICKERS_DIR`/`FILES_DIR`/`MEMORY_FILE`、`HISTORY_MAX_MESSAGES`/`HISTORY_MAX_AGE_MS`、各类 `*_ENABLED` 总开关（组件实例只在启动时创建），以及 `SCHEDULE_*`/`EXEC_*` 定时任务（已在跑的 CronJob 不会因 `/重载` 撤销）；强制回复的 `_MODE`（`GATE_FORCE_REPLY_MODE` / `GATE_FORCE_REPLY_<n>_MODE`，依赖 `GEN_ENABLED` 这一启动项）与 `WELCOME_IMAGE_ENABLED` 也在此列。例外：`PROMPT_DUMP_DIR` 重载即生效，但新目录需要事先存在，否则落盘只记警告。
+  - **需重启才完整生效**：连接与端点（`ONEBOT_WS_URL`/`ONEBOT_TOKEN`、`DECIDER_*`、`SEARCH_MCP_*`、`PROXY_URL`）、会拉子进程/监听的 `OPENCODE_*` 与 `AGENT_CLIENT_*`、`STICKERS_DIR`/`FILES_DIR`/`MEMORY_FILE`/`BOT_TEMP_BANS_FILE`、`HISTORY_MAX_MESSAGES`/`HISTORY_MAX_AGE_MS`、各类 `*_ENABLED` 总开关（组件实例只在启动时创建），以及 `SCHEDULE_*`/`EXEC_*` 定时任务（已在跑的 CronJob 不会因 `/重载` 撤销）；强制回复的 `_MODE`（`GATE_FORCE_REPLY_MODE` / `GATE_FORCE_REPLY_<n>_MODE`，依赖 `GEN_ENABLED` 这一启动项）与 `WELCOME_IMAGE_ENABLED` 也在此列。例外：`PROMPT_DUMP_DIR` 重载即生效，但新目录需要事先存在，否则落盘只记警告。
   - 校验不通过时**整批拒绝**：`process.env` 回滚、配置保持上一次的值，回复里逐条给出原因（非法数字/布尔、强制回复生效群（默认组或编号组）不在 `BOT_GROUPS` 内、上下文窗口超过 `HISTORY_MAX_MESSAGES`、`BOT_BANNED_USERS` 与管理员重叠等）。`.env` 不存在或读不到时同样拒绝，不会把配置清空成默认值。
   - 真实进程环境变量（systemd `Environment=` 等）优先于 `.env`：这些键改 `.env` 不生效，回复里列为"被进程环境覆盖"。
-- `/封禁 <QQ号>` / `/解封 <QQ号>` —— 维护封禁名单：改写 `.env` 里的 `BOT_BANNED_USERS` 这一行（保留注释与其他行，原子替换）并立即生效；裸 `/封禁` 列出当前名单。被封禁者的消息被**完全忽略**——不进会话历史、不进 decider、不学记忆、不计强制回复、不触发群管理（也就不会花判定 token），@ 机器人也不回。
-- 名单也支持直接手写 `.env`（逗号分隔）：`/重载` 即生效；`/封禁` `/解封` 以 `.env` 的当前内容为基线改写整行，不会覆盖你手写的项（文件里有非法项时拒绝并点名，不静默丢弃）。
+- `/封禁 <QQ号>` / `/解封 <QQ号>` —— 维护**永久**封禁名单：改写 `.env` 里的 `BOT_BANNED_USERS` 这一行（保留注释与其他行，原子替换）并立即生效；裸 `/封禁` 列出当前名单（永久与临时分两行）。被封禁者的消息被**完全忽略**——不进会话历史、不进 decider、不学记忆、不计强制回复、不触发群管理（也就不会花判定 token），@ 机器人也不回。
+- `/封禁 <QQ号> <小时数>` —— **临时封禁**：小时数只接受 `1`–`8760` 的整数，到点自动失效（惰性判定：不加定时器、不发到期通知）。临时封禁不写 `.env`，存在 `BOT_TEMP_BANS_FILE`（默认 `data/temp-bans.json`），进程重启后仍然有效。
+  - 对已在临时名单的人再发一次带时长的指令 = 覆盖成「从现在起 N 小时」，回复里会报原到期时间。
+  - 对已在**永久**名单的人发带时长的指令不会降级，回「该 QQ 已是永久封禁」；要改判先 `/解封`。
+  - 不带时长的 `/封禁` 一律是永久，并会清掉该号的临时记录（升格）。
+  - `/解封` 同时清掉永久与临时两条记录。
+  - 过期条目不会主动清理文件，只在下次封禁/解封写盘时顺手剔除；文件损坏或结构非法（JSON 解析失败、键不是合法 QQ、值不是正整数毫秒）时整份改名为 `.corrupt-<时间戳>`、记 error 后按空继续——这条路径会放开全部临时封禁，但 `.env` 里的永久封禁不受影响。文件存在但**读不出来**（权限等）时启动直接报错退出，不按空继续——否则下一次写盘会把原文件覆盖掉（静默解封 + 数据丢失）。
+- 名单也支持直接手写 `.env`（逗号分隔）：`/重载` 即生效；`/封禁` `/解封` 以 `.env` 的当前内容为基线改写整行，不会覆盖你手写的项（文件里有非法项时拒绝并点名，不静默丢弃）。临时名单只能经指令维护，改 `data/temp-bans.json` 需重启才读到。
 - 不允许封禁 `BOT_ADMIN_USERS` 里的账号或机器人自己（封禁判定早于管理员判定，会把自己锁在外面）；`BOT_BANNED_USERS` 与管理员重叠时启动 / 重载直接报错，只能手改 `.env` 修正。
 - 已知边界：封禁不追溯——封禁前已经排进待处理批次的消息仍会跑完一次；`pnpm learn-history` 补学历史时不过滤封禁名单；开了匿名发言的群里 `user_id` 是匿名 id，无法被名单命中。
 
@@ -661,7 +668,7 @@ src/
 │   ├── decode.ts         文本字节的多编码严格解码（BOM + UTF-8/GB18030/…）
 │   ├── media.ts          图片下载、格式识别、描述清理
 │   ├── memory.ts         长期记忆
-│   ├── bans.ts           封禁名单（读 config.bot.bannedUsers，写回 .env）
+│   ├── bans.ts           封禁名单（永久写回 .env，临时写 data/temp-bans.json，惰性到期）
 │   └── history.ts        会话消息记录
 ├── moderation/
 │   └── moderation.ts     群管理：decider 三问（撤回/禁言/回复）

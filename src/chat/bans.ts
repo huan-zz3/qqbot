@@ -1,28 +1,48 @@
 /**
- * bans.ts —— 封禁名单（BOT_BANNED_USERS）的唯一权威维护入口。
+ * bans.ts —— 封禁名单（BOT_BANNED_USERS）与临时封禁的唯一权威维护入口。
  *
- * 流程（全程同步：Node 单线程天然串行，不要改成 await 读写）：
- *   校验 → 写 `.env` → 先改内存（立即生效）→ 再整份 reloadConfig 收其它键。
- * 写盘失败时绝不改内存；整份重载失败也不回滚封禁（`.env` 已落地，重启照旧生效）。
+ * 永久名单：校验 → 写 `.env` → 先改内存（立即生效）→ 再整份 reloadConfig 收其它键。
+ * 临时名单：落盘文件（默认 data/temp-bans.json），惰性到期、不进 config。
+ * 全程同步：Node 单线程天然串行，不要改成 await 读写。
  */
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { config } from "../config.js";
 import { ConfigReloadError, reloadConfig } from "../config-reload.js";
 import { ENV_PATH, envShadowsKey, parseEnvFile, writeEnvKey } from "../env-file.js";
 import { logger } from "../logger.js";
 
+/** 临时封禁项（id 为 QQ 号，until 为到期毫秒）。 */
+export type TempBan = { id: number; until: number };
+
 /** 管理员私聊里的封禁指令。 */
 export type BanCommand =
   | { kind: "list" }
-  | { kind: "ban"; target: number }
+  | { kind: "ban"; target: number; hours?: number }
   | { kind: "unban"; target: number }
   | { kind: "invalid"; reason: string };
 
-/** 封禁/解封结果；ids 为操作后的完整名单（升序）。 */
+/** 封禁/解封结果；ids 为操作后的永久名单（升序），temps 为仍有效的临时封禁。 */
 export type BanOutcome =
-  | { ok: true; action: "banned" | "unbanned" | "unchanged"; ids: number[]; reloadError?: string }
+  | {
+      ok: true;
+      action: "banned" | "banned-temp" | "unbanned" | "unchanged";
+      ids: number[];
+      temps: TempBan[];
+      prevUntil?: number;
+      note?: "already-permanent";
+      reloadError?: string;
+      tempError?: string;
+    }
   | { ok: false; reason: string };
 
 const KEY = "BOT_BANNED_USERS";
+const MAX_TEMP_HOURS = 8760;
+
+/** 临时封禁落盘路径（initTempBans 里 resolve 后的绝对路径）。 */
+let tempFile: string | undefined;
+/** QQ -> 到期毫秒；模块级状态，绝不放进 config（/重载 会整体重建 config）。 */
+let temps = new Map<number, number>();
 
 /** QQ 号必须是安全正整数（拒绝 0、负数、小数、超范围与 NaN）。 */
 function validId(value: unknown): value is number {
@@ -35,10 +55,25 @@ export function parseBanCommand(text: string): BanCommand | undefined {
   const normalized = text.replace(/\u3000/g, " ");
   if (/^\/封禁$/.test(normalized)) return { kind: "list" };
 
-  const ban = /^\/封禁\s+(\S+)$/.exec(normalized);
+  // `/封禁 <QQ号> [小时数]`：空白切分取参数。
+  const ban = /^\/封禁\s+(.*)$/.exec(normalized);
   if (ban) {
-    const target = Number(ban[1]);
-    return validId(target) ? { kind: "ban", target } : { kind: "invalid", reason: `QQ 号不合法：${ban[1]}` };
+    const args = (ban[1] ?? "").trim().split(/\s+/).filter((part) => part.length > 0);
+    const [first, second, ...more] = args;
+    if (first !== undefined && second === undefined) {
+      const target = Number(first);
+      return validId(target) ? { kind: "ban", target } : { kind: "invalid", reason: `QQ 号不合法：${first}` };
+    }
+    if (first !== undefined && second !== undefined && more.length === 0) {
+      const target = Number(first);
+      if (!validId(target)) return { kind: "invalid", reason: `QQ 号不合法：${first}` };
+      const hours = /^\d+$/.test(second) ? Number(second) : NaN;
+      if (!Number.isInteger(hours) || hours < 1 || hours > MAX_TEMP_HOURS) {
+        return { kind: "invalid", reason: `时长不合法：${second}（应为 1–8760 的整数小时）` };
+      }
+      return { kind: "ban", target, hours };
+    }
+    return { kind: "invalid", reason: "用法：/封禁 <QQ号> [小时数]" };
   }
   const unban = /^\/解封\s+(\S+)$/.exec(normalized);
   if (unban) {
@@ -49,15 +84,148 @@ export function parseBanCommand(text: string): BanCommand | undefined {
   return undefined;
 }
 
-/** 当前封禁名单，升序。 */
+/** 当前永久封禁名单，升序。 */
 export function bannedIds(): number[] {
   return [...config.bot.bannedUsers].sort((a, b) => a - b);
 }
 
-/** 把名单渲染成一行文本。 */
-export function formatBanList(ids: number[]): string {
-  if (ids.length === 0) return "封禁名单为空";
-  return `封禁名单（${ids.length}）：${ids.join(", ")}`;
+/** 写入前校验临时封禁存储已初始化。 */
+function requireStore(): void {
+  if (tempFile === undefined) throw new Error("临时封禁存储未初始化（index.ts 未调用 initTempBans）");
+}
+
+/** 初始化临时封禁存储：读取落盘文件；损坏则整份归档后按空继续。 */
+export function initTempBans(file: string): void {
+  tempFile = resolve(file);
+  temps = new Map();
+  let raw: string;
+  try {
+    raw = readFileSync(tempFile, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return;
+    // 读失败（权限等）必须显式失败：静默按空继续会清空全部临时封禁、并在下一次写盘覆盖原文件。
+    throw new Error(`读取临时封禁文件失败 ${tempFile}：${(error as Error).message}`);
+  }
+
+  const corrupt = (detail: string): void => {
+    const target = `${tempFile}.corrupt-${Date.now()}`;
+    try {
+      renameSync(tempFile!, target);
+      logger.error(`[ban] 临时封禁文件损坏（${detail}），已归档为 ${target}，按空继续`);
+    } catch (error) {
+      logger.error(
+        `[ban] 临时封禁文件损坏（${detail}），归档失败（${(error as Error).message}），按空继续`,
+      );
+    }
+    temps = new Map();
+  };
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    corrupt(`JSON 解析失败：${(error as Error).message}`);
+    return;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    corrupt("顶层不是普通对象");
+    return;
+  }
+
+  const next = new Map<number, number>();
+  const invalid: string[] = [];
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    const id = /^\d+$/.test(key) ? Number(key) : NaN;
+    if (!validId(id) || !validId(value)) {
+      invalid.push(key);
+      continue;
+    }
+    next.set(id, value);
+  }
+  if (invalid.length > 0) {
+    corrupt(`非法条目 ${invalid.length} 条：${invalid.join("、")}`);
+    return;
+  }
+
+  // 内存里剔除过期项（不写盘）。
+  const now = Date.now();
+  for (const [id, until] of next) if (until <= now) next.delete(id);
+  temps = next;
+}
+
+/** 是否被封禁（永久或未到期的临时）。 */
+export function isBanned(id: number, now: number = Date.now()): boolean {
+  requireStore();
+  return config.bot.bannedUsers.has(id) || (temps.get(id) ?? 0) > now;
+}
+
+/** 仍有效的临时封禁，按 id 升序；永久项不出现在临时视图。 */
+export function tempBans(now: number = Date.now()): TempBan[] {
+  requireStore();
+  return [...temps.entries()]
+    .filter(([id, until]) => until > now && !config.bot.bannedUsers.has(id))
+    .map(([id, until]) => ({ id, until }))
+    .sort((a, b) => a.id - b.id);
+}
+
+/** 剩余时长的人类可读格式。 */
+export function formatRemaining(ms: number): string {
+  const min = Math.max(1, Math.ceil(ms / 60000));
+  if (min < 60) return `${min} 分`;
+  return `${Math.floor(min / 60)} 小时 ${min % 60} 分`;
+}
+
+/** 到期时间（东八区，仅展示）。 */
+export function formatUntil(until: number): string {
+  return new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(until));
+}
+
+/** 把永久与临时名单渲染成多行文本。 */
+export function formatBanList(ids: number[], temps: TempBan[], now: number = Date.now()): string {
+  const total = ids.length + temps.length;
+  if (total === 0) return "封禁名单为空";
+  const lines = [`封禁名单（${total}）`];
+  if (ids.length > 0) lines.push(`永久：${ids.join(", ")}`);
+  if (temps.length > 0) {
+    lines.push(`临时：${temps.map((t) => `${t.id}（剩 ${formatRemaining(t.until - now)}）`).join(", ")}`);
+  }
+  return lines.join("\n");
+}
+
+/** 剔除过期项后原子写回；返回错误文本或 undefined。 */
+function persistTemps(now: number): string | undefined {
+  if (tempFile === undefined) return "临时封禁存储未初始化";
+  for (const [id, until] of temps) if (until <= now) temps.delete(id);
+
+  const obj: Record<string, number> = {};
+  for (const id of [...temps.keys()].sort((a, b) => a - b)) {
+    // 永久项不写进临时文件；但保留在 map 里，unbanUser 还要靠 temps.has 找到并清掉。
+    if (config.bot.bannedUsers.has(id)) continue;
+    obj[String(id)] = temps.get(id)!;
+  }
+
+  const tmp = `${tempFile}.${process.pid}.tmp`;
+  try {
+    mkdirSync(dirname(tempFile), { recursive: true });
+    writeFileSync(tmp, JSON.stringify(obj), { encoding: "utf8", mode: 0o600 });
+    renameSync(tmp, tempFile);
+    return undefined;
+  } catch (error) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // 清理失败不掩盖原始错误。
+    }
+    return (error as Error).message;
+  }
 }
 
 /** 写盘后按同一路径整份重载；失败只把原因带回去，不回滚已生效的封禁。 */
@@ -119,13 +287,45 @@ function syncMemory(ids: number[]): void {
   for (const id of ids) config.bot.bannedUsers.add(id);
 }
 
+/** 临时封禁：写临时文件，绝不碰 .env、不重载。 */
+function banTemp(target: number, hours: number): BanOutcome {
+  if (!Number.isInteger(hours) || hours < 1 || hours > MAX_TEMP_HOURS) {
+    return { ok: false, reason: `时长不合法：${String(hours)}（应为 1–8760 的整数小时）` };
+  }
+  const now = Date.now();
+  if (config.bot.bannedUsers.has(target)) {
+    return {
+      ok: true,
+      action: "unchanged",
+      ids: bannedIds(),
+      temps: tempBans(now),
+      note: "already-permanent",
+    };
+  }
+  if (tempFile === undefined) {
+    return { ok: false, reason: "临时封禁存储未初始化（index.ts 未调用 initTempBans）" };
+  }
+
+  const prevUntil = temps.get(target);
+  temps.set(target, now + hours * 3600_000);
+  const error = persistTemps(now);
+  if (error !== undefined) {
+    // 恢复内存，避免与文件不一致。
+    if (prevUntil !== undefined) temps.set(target, prevUntil);
+    else temps.delete(target);
+    return { ok: false, reason: `写入临时封禁文件失败：${error}` };
+  }
+  return { ok: true, action: "banned-temp", ids: bannedIds(), temps: tempBans(now), prevUntil };
+}
+
 /**
- * 封禁一个 QQ：校验管理员/机器人自身/环境变量遮蔽 → 写 `.env` → 改内存 → 整份重载。
+ * 封禁一个 QQ：校验管理员/机器人自身 → 永久写 `.env` 或临时写文件。
  * 任意一步拒绝都返回可读原因，绝不"自作主张"跳过。
  */
 export function banUser(
   target: number,
   ctx: { selfId?: number; admins: Set<number> },
+  opts: { hours?: number } = {},
   envPath: string = ENV_PATH,
 ): BanOutcome {
   if (!validId(target)) return { ok: false, reason: `QQ 号不合法：${String(target)}` };
@@ -133,53 +333,113 @@ export function banUser(
     return { ok: false, reason: "不能封禁管理员（BOT_ADMIN_USERS）里的账号，请先改 .env 调整管理员" };
   }
   if (ctx.selfId === target) return { ok: false, reason: "不能封禁机器人自己" };
+
+  if (opts.hours !== undefined) return banTemp(target, opts.hours);
+
   if (envShadowsKey(KEY)) {
     return { ok: false, reason: `${KEY} 由进程环境变量提供（如 systemd Environment=），改 .env 不会生效` };
   }
   const base = baseline(envPath);
   if (!base.ok) return { ok: false, reason: base.reason };
-  if (base.ids.includes(target)) return { ok: true, action: "unchanged", ids: base.ids };
+  const now = Date.now();
+  if (base.ids.includes(target)) {
+    // 已是永久封禁：顺手清掉可能残留的临时项（失败只告警，不影响结论）。
+    if (temps.has(target)) {
+      const prev = temps.get(target)!;
+      temps.delete(target);
+      const error = persistTemps(now);
+      if (error !== undefined) {
+        temps.set(target, prev); // 回滚：磁盘仍封着，内存必须一致
+        logger.warn(`[ban] 清理临时封禁失败：${error}`);
+      }
+    }
+    return { ok: true, action: "unchanged", ids: base.ids, temps: tempBans(now) };
+  }
 
   const next = [...base.ids, target].sort((a, b) => a - b);
   try {
     writeEnvKey(envPath, KEY, next.join(","));
   } catch (error) {
-    // 写盘失败：内存不动，保持与 .env 一致。
+    // 写盘失败：内存不动，临时项也不动，保持与 .env 一致。
     return { ok: false, reason: `写入 .env 失败：${(error as Error).message}` };
   }
 
-  // 落盘成功先按文件基线直接改内存（立即生效），再整份重载收其它键。
+  // 落盘成功先按文件基线直接改内存（立即生效），再清临时项，最后整份重载收其它键。
   syncMemory(next);
+  let tempError: string | undefined;
+  if (temps.has(target)) {
+    const prev = temps.get(target)!;
+    temps.delete(target);
+    const error = persistTemps(now);
+    if (error !== undefined) {
+      temps.set(target, prev); // 回滚：磁盘仍封着，内存必须一致
+      tempError = error;
+      logger.warn(`[ban] 清理临时封禁失败：${error}`);
+    }
+  }
   const reloadError = reloadAfterWrite(envPath);
-  return reloadError === undefined
-    ? { ok: true, action: "banned", ids: bannedIds() }
-    : { ok: true, action: "banned", ids: bannedIds(), reloadError };
+  return { ok: true, action: "banned", ids: bannedIds(), temps: tempBans(now), reloadError, tempError };
 }
 
-/** 解封一个 QQ：不需要管理员/机器人自身检查，其余与 banUser 对称。 */
+/** 解封一个 QQ：永久名单与临时名单都清。 */
 export function unbanUser(
   target: number,
-  ctx: { selfId?: number; admins: Set<number> },
+  _ctx: { selfId?: number; admins: Set<number> },
   envPath: string = ENV_PATH,
 ): BanOutcome {
   if (!validId(target)) return { ok: false, reason: `QQ 号不合法：${String(target)}` };
-  if (envShadowsKey(KEY)) {
-    return { ok: false, reason: `${KEY} 由进程环境变量提供（如 systemd Environment=），改 .env 不会生效` };
-  }
-  const base = baseline(envPath);
-  if (!base.ok) return { ok: false, reason: base.reason };
-  if (!base.ids.includes(target)) return { ok: true, action: "unchanged", ids: base.ids };
+  const now = Date.now();
+  const shadowed = envShadowsKey(KEY);
 
-  const next = base.ids.filter((id) => id !== target);
-  try {
-    writeEnvKey(envPath, KEY, next.join(","));
-  } catch (error) {
-    return { ok: false, reason: `写入 .env 失败：${(error as Error).message}` };
+  // 永久部分：被进程环境遮蔽时只看内存，不碰 .env。
+  let ids: number[];
+  if (shadowed) {
+    ids = bannedIds();
+  } else {
+    const base = baseline(envPath);
+    if (!base.ok) return { ok: false, reason: base.reason };
+    ids = base.ids;
   }
 
-  syncMemory(next);
-  const reloadError = reloadAfterWrite(envPath);
-  return reloadError === undefined
-    ? { ok: true, action: "unbanned", ids: bannedIds() }
-    : { ok: true, action: "unbanned", ids: bannedIds(), reloadError };
+  let permRemoved = false;
+  if (ids.includes(target)) {
+    if (shadowed) {
+      return { ok: false, reason: `${KEY} 由进程环境变量提供（如 systemd Environment=），改 .env 不会生效` };
+    }
+    const next = ids.filter((id) => id !== target);
+    try {
+      writeEnvKey(envPath, KEY, next.join(","));
+    } catch (error) {
+      return { ok: false, reason: `写入 .env 失败：${(error as Error).message}` };
+    }
+    syncMemory(next);
+    permRemoved = true;
+  }
+
+  // 临时部分（含已过期但未清理的项）。
+  let hadTemp = false;
+  const prevUntil = temps.get(target);
+  if (prevUntil !== undefined) {
+    hadTemp = true;
+    temps.delete(target);
+    const error = persistTemps(now);
+    if (error !== undefined) {
+      temps.set(target, prevUntil); // 回滚：与磁盘保持一致（宁可继续封着）
+      if (!permRemoved) return { ok: false, reason: `写入临时封禁文件失败：${error}` };
+      return {
+        ok: true,
+        action: "unbanned",
+        ids: bannedIds(),
+        temps: tempBans(now),
+        reloadError: reloadAfterWrite(envPath),
+        tempError: error,
+      };
+    }
+  }
+
+  if (!permRemoved && !hadTemp) {
+    return { ok: true, action: "unchanged", ids: bannedIds(), temps: tempBans(now) };
+  }
+  const reloadError = permRemoved ? reloadAfterWrite(envPath) : undefined;
+  return { ok: true, action: "unbanned", ids: bannedIds(), temps: tempBans(now), reloadError };
 }

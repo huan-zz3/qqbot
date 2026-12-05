@@ -31,6 +31,7 @@ const RESTART_ONLY_KEYS = new Set<string>([
   // 离线告警：总开关（watcher 实例启动期创建）；其余 ALERT_* 调用时现读，热生效。
   "ALERT_ENABLED",
   "BOT_STATE_FILE",
+  "BOT_TEMP_BANS_FILE",
   "DECIDER_ENABLED",
   "DECIDER_API_URL",
   "DECIDER_API_KEY",

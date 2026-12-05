@@ -51,7 +51,17 @@ import type { OpenCodeAgent } from "../opencode/agent.js";
 import type { TodayGirl } from "../today-girl/today-girl.js";
 import type { McpSearch } from "../search/mcp-search.js";
 import { archiveKindOf, type ArchiveRequest } from "./archive.js";
-import { banUser, bannedIds, formatBanList, parseBanCommand, unbanUser, type BanCommand } from "./bans.js";
+import {
+  banUser,
+  bannedIds,
+  formatBanList,
+  formatRemaining,
+  formatUntil,
+  parseBanCommand,
+  tempBans,
+  unbanUser,
+  type BanCommand,
+} from "./bans.js";
 import { decide, isDirect, type GateDecision, type Decider } from "./gate.js";
 import type { FileRef } from "./files.js";
 import { SessionHistory, formatLine, type ChatRecord, type GeneratedImage, type Quote, type Scope } from "./history.js";
@@ -424,32 +434,53 @@ export class ChatRuntime {
         }
       } else if (command.kind === "list") {
         const ids = bannedIds();
-        reply = formatBanList(ids);
-        summary = `名单 ${ids.length} 人`;
+        const temps = tempBans();
+        reply = formatBanList(ids, temps);
+        summary = `名单 永久 ${ids.length} 人、临时 ${temps.length} 人`;
       } else if (command.kind === "invalid") {
         reply = command.reason;
         summary = "指令非法";
       } else {
         const ctx = { selfId: this.deps.client.selfId, admins: config.bot.adminUsers };
-        const outcome = command.kind === "ban" ? banUser(command.target, ctx) : unbanUser(command.target, ctx);
+        const outcome =
+          command.kind === "ban"
+            ? banUser(command.target, ctx, { hours: command.hours })
+            : unbanUser(command.target, ctx);
         if (!outcome.ok) {
           reply = outcome.reason;
           summary = `失败（${outcome.reason}）`;
-        } else if (outcome.action === "unchanged") {
-          reply = command.kind === "ban" ? "该 QQ 已在封禁名单中" : "该 QQ 不在封禁名单中";
-          summary = "未变化";
-        } else if (outcome.action === "banned") {
-          reply = `已封禁 ${command.target}（当前 ${outcome.ids.length} 人）：${outcome.ids.join(", ")}`;
-          summary = `已封禁 ${command.target}（当前 ${outcome.ids.length} 人）`;
         } else {
-          reply = `已解封 ${command.target}`;
-          summary = `已解封 ${command.target}（剩 ${outcome.ids.length} 人）`;
-        }
-        // 落盘成功但其余配置重载失败：如实说明，不谎报整体成功或失败。
-        if (outcome.ok && outcome.reloadError) {
-          reply += `\n注意：其余配置未能重载（${outcome.reloadError}），但${
-            outcome.action === "banned" ? "封禁" : "解封"
-          }已生效`;
+          const ids = outcome.ids;
+          const temps = outcome.temps;
+          if (outcome.action === "banned") {
+            reply = `已永久封禁 ${command.target}（永久 ${ids.length} 人）：${ids.join(", ")}`;
+            summary = `已永久封禁 ${command.target}（永久 ${ids.length} 人）`;
+          } else if (outcome.action === "banned-temp") {
+            const until = outcome.temps.find((t) => t.id === command.target)?.until ?? Date.now();
+            reply = `已临时封禁 ${command.target}，到期 ${formatUntil(until)}（剩 ${formatRemaining(until - Date.now())}）`;
+            if (outcome.prevUntil !== undefined) reply += `，原到期 ${formatUntil(outcome.prevUntil)}`;
+            summary = `已临时封禁 ${command.target}（到 ${formatUntil(until)}）`;
+          } else if (outcome.action === "unchanged") {
+            reply =
+              outcome.note === "already-permanent"
+                ? "该 QQ 已是永久封禁，如需改判请先用 /解封"
+                : command.kind === "ban"
+                  ? "该 QQ 已在封禁名单中"
+                  : "该 QQ 不在封禁名单中";
+            summary = "未变化";
+          } else {
+            reply = `已解封 ${command.target}（剩 永久 ${ids.length} 人、临时 ${temps.length} 人）`;
+            summary = `已解封 ${command.target}（剩 永久 ${ids.length} 人、临时 ${temps.length} 人）`;
+          }
+          // 落盘成功但临时项/其余配置未同步：如实说明，不谎报整体成功或失败。
+          if (outcome.tempError) {
+            reply += `\n注意：临时封禁记录未能同步（${outcome.tempError}）`;
+          }
+          if (outcome.reloadError) {
+            reply += `\n注意：其余配置未能重载（${outcome.reloadError}），但${
+              outcome.action === "banned" ? "封禁" : "解封"
+            }已生效`;
+          }
         }
       }
       logger.info(`[admin] ${userId} ${label} -> ${summary}`);

@@ -409,6 +409,8 @@ export function buildConfig() {
       // 由管理员 /封禁 /解封 维护并写回 .env；与 adminUsers 有交集时 validateConfig 报错
       // （封禁判定早于管理员判定，会把自己锁在外面）。
       bannedUsers: idSet("BOT_BANNED_USERS"),
+      // 临时封禁的落盘文件（/封禁 <QQ号> <小时数>）；改路径需重启。
+      tempBansFile: str("BOT_TEMP_BANS_FILE", "data/temp-bans.json"),
       // /启动 /停止 状态的持久化位置。
       stateFile: str("BOT_STATE_FILE", "data/state.json"),
     },
