@@ -1,7 +1,7 @@
 /**
  * today-girl.ts —— 今日女友编排器：当天每人第一条群消息触发一次「随机采样 → 导演 → 出图 → 群里发放 → 建档」。
  *
- * 独立旁路：不写会话历史、不动 sinceBot、不参与记忆学习、无引用段（与入群欢迎同构）。
+ * 独立旁路：不写会话历史、不动 sinceBot、不参与记忆学习、引用触发它的那条消息（与入群欢迎同构）。
  * 并发正确性靠同步区：Node 单线程下「has 复查 → inFlight claim → 预扣配额」之间没有 await，
  * 天然原子；同人跨群并发只会有一个 run 走到出图。
  * 失败取舍：配额预扣不回滚（失败的尝试确实占了全局生图队列容量）；先占生图队列名额再调导演，
@@ -9,7 +9,7 @@
  */
 import { config } from "../config.js";
 import { logger } from "../logger.js";
-import { textSegment } from "../onebot/message.js";
+import { replySegment, textSegment } from "../onebot/message.js";
 import type { MessageEvent, Segment } from "../onebot/types.js";
 import { buildFallbackPrompt, runDirector as runDirectorImpl } from "../gen/director.js";
 import type { TagLibrary, TagRecipe } from "../gen/tags.js";
@@ -239,9 +239,11 @@ export class TodayGirl {
         `seed=${seed}`,
       );
 
-      const segments: Segment[] = [{ type: "at", data: { qq: String(qq) } }];
+      const segments: Segment[] = [replySegment(event.message_id)];
       if (config.todayGirl.text.trim() !== "") {
-        segments.push(textSegment(" "), textSegment(config.todayGirl.text));
+        // 昵称口径与建档一致，但不回退 QQ 号（避免把数字发进群）；缺失时 {name} 置空。
+        const name = event.sender?.card || event.sender?.nickname || "";
+        segments.push(textSegment(this.renderText(config.todayGirl.text, name)));
       }
       segments.push({ type: "image", data: { file: `base64://${picture.bytes.toString("base64")}` } });
 
@@ -279,6 +281,14 @@ export class TodayGirl {
       // 幂等：真实 client 的 generate 成功/失败也会删同一 ticket，这里兜住任何提前返回。
       this.deps.imageGen.client.release(ticket);
     }
+  }
+
+  /** 渲染配文模板：`{name}` 用触发者昵称替换（任意位置/多次出现）；缺昵称时置空并记 debug。 */
+  private renderText(text: string, name: string): string {
+    if (name === "" && text.includes("{name}")) {
+      logger.debug("[today-girl] 触发者缺少昵称，配文 {name} 置空");
+    }
+    return text.replaceAll("{name}", name);
   }
 
   /** 该群的配额原始串：编号组覆盖优先，否则用默认 TODAY_GIRL_QUOTA。 */

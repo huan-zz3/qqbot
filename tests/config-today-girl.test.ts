@@ -60,7 +60,7 @@ test("默认值：关闭、04 点切日、recipes=[photo]、默认文案与路�
   assert.equal(cfg.todayGirl.quota, "");
   assert.deepEqual(cfg.todayGirl.styles, []);
   assert.deepEqual(cfg.todayGirl.recipes, ["photo"]);
-  assert.equal(cfg.todayGirl.text, "今日份的女友，只此一日～");
+  assert.equal(cfg.todayGirl.text, "{name}宝，今日份的女友，只此一日～");
   assert.equal(cfg.todayGirl.noteMaxChars, 300);
   assert.equal(cfg.todayGirl.dir, "data/today-girl");
   assert.equal(cfg.todayGirl.tagDir, "assets/today-girl-v8");

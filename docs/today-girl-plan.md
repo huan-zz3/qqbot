@@ -9,7 +9,7 @@
 1. 某人当天在 `TODAY_GIRL_GROUPS` 里的**第一条**消息到达时触发（跨群按人去重：同一天同一个人只拿一份）。
 2. 触发后从「女性人物描述标签库 v8」随机采样出生图素材：**英文 tag 串 / 中文六段描述 / negative** + 随机 style（可配列表）+ 随机配方（photo / fullbody 之一，可配列表）。
 3. 三件套 + 风格正文一起交给**导演 LLM**（现有 `gen/director.ts`），按 `GEN_DIRECTOR_PROMPT` 改写成最终英文生图提示词；导演失败回退中文直拼。
-4. 出图（现有 `gen/client.ts` 全局串行队列，无参考图）→ 群里发一条 `[原生 @ 发言人, " ", TODAY_GIRL_TEXT, 图片(base64)]`。
+4. 出图（现有 `gen/client.ts` 全局串行队列，无参考图）→ 群里发一条 **引用触发消息** 的 `[reply(触发消息), TODAY_GIRL_TEXT, 图片(base64)]`（不再 @ 发言人；配文支持昵称变量 `{name}`，默认 `{name}宝，今日份的女友，只此一日～`）。
 5. 记当日档案（文字，不落图片）。本批发言人里有当日档案的人，其档案进入**回复模型**上下文（不进 decider、不进记忆）。
 
 配额：**每群 × 时间段** 各自限额（默认各群相同，由 `TODAY_GIRL_QUOTA` 定义；`TODAY_GIRL_<n>_GROUPS` / `TODAY_GIRL_<n>_QUOTA` 可给个别群换独立配额，见 §9）。配额耗尽则该群该时段不再发放；未建档的人在其他群/时段仍可触发。
@@ -118,8 +118,8 @@ export function parseQuota(raw: string): QuotaSlot[];   // "08:00-12:00:3,12:00-
 2. **同步区（无 await）**：`has(qq)` → in-flight claim → `record` 前复查占位；`reserveQuota(groupId, slot.startMinute, slot.count)` 失败 → info 跳过（每个群每个时段只记一次，之后静默）。
 3. 采样（recipe + style 随机）→ `styles.read(style)` → **`reserve()` 先占生图队列名额**（`QueueFullError` 无 ticket，直接 warn 返回，不调导演）→ 导演（失败回退直拼）→ `generate`。
 4. **出图成功即建档**（发送失败不删档案）。
-5. 发送 `[at, " ", TODAY_GIRL_TEXT, image]`；`TODAY_GIRL_TEXT` trim 为空则 `[at, image]`。发送失败只 warn。
-6. 全程不写会话历史、不归零 `sinceBot`、不参与记忆学习、无引用段（与 welcome 同构）。
+5. 发送 `[reply(触发消息), TODAY_GIRL_TEXT, image]`；`TODAY_GIRL_TEXT` trim 为空则 `[reply, image]`。发送失败只 warn。
+6. 全程不写会话历史、不归零 `sinceBot`、不参与记忆学习（引用段只用于标识触发本次生成的那条消息，与 welcome 的 @ 结构不同）。
 
 ## 7. 注入回复模型：`ReplyContext.todayGirl?: string[]` + `todayGirlPrompt?: string`
 
@@ -167,7 +167,7 @@ export function parseQuota(raw: string): QuotaSlot[];   // "08:00-12:00:3,12:00-
 | `TODAY_GIRL_QUOTA` | 空 | 热 | 默认配额 `HH:MM-HH:MM:COUNT` 逗号分隔；启用时必填且至少一个 count>0 |
 | `TODAY_GIRL_STYLES` | 空 | 热 | 风格名列表（`list()`，逗号/空白）；空→`GEN_DEFAULT_STYLE`→风格库首项；每次随机取一 |
 | `TODAY_GIRL_RECIPES` | `photo` | 热 | 配方列表（`list()`）；每次随机取一 |
-| `TODAY_GIRL_TEXT` | 今日份的女友，只此一日～ | 热 | 配文；trim 空则只发图 |
+| `TODAY_GIRL_TEXT` | `{name}宝，今日份的女友，只此一日～` | 热 | 配文；支持昵称变量 `{name}`（任意位置/多次，缺失置空）；trim 空则只发图 |
 | `TODAY_GIRL_NOTE_MAX_CHARS` | 300 | 热 | 注入上下文的画像截断 |
 | `TODAY_GIRL_DIR` | `data/today-girl` | 重启 | 档案目录 |
 | `TODAY_GIRL_TAG_DIR` | `assets/today-girl-v8` | 重启 | 标签库目录（启动装载） |

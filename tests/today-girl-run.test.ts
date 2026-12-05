@@ -15,14 +15,14 @@ import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
 
 process.env.TODAY_GIRL_ENABLED = "true";
-process.env.TODAY_GIRL_GROUPS = "101,102,103,104,105,106,107,108,109,110,111,112,113";
+process.env.TODAY_GIRL_GROUPS = "101,102,103,104,105,106,107,108,109,110,111,112,113,114";
 process.env.TODAY_GIRL_QUOTA = "08:00-12:00:1";
 // 编号组：#112 用 2 份配额，其余群走默认 1 份。
 process.env.TODAY_GIRL_1_GROUPS = "112";
 process.env.TODAY_GIRL_1_QUOTA = "08:00-12:00:2";
 process.env.TODAY_GIRL_STYLES = "s1";
 process.env.TODAY_GIRL_RECIPES = "photo";
-process.env.TODAY_GIRL_TEXT = "今日份的女友，只此一日～";
+process.env.TODAY_GIRL_TEXT = "{name}宝，今日份的女友，只此一日～";
 process.env.GEN_ENABLED = "true";
 
 const { TodayGirl } = await import("../src/today-girl/today-girl.js");
@@ -178,26 +178,39 @@ after(() => {
   }
 });
 
-test("正常路径：at/空格/配文/图片四段，建档且 prompt 等于导演输出", async (t) => {
+test("正常路径：引用/配文/图片三段，建档且 prompt 等于导演输出", async (t) => {
   const h = harness(t);
   h.generator.handle(event());
   await flush();
 
   assert.equal(h.sends.length, 1);
   const segments = h.sends[0]!.segments;
-  assert.equal(segments.length, 4);
-  assert.deepEqual(segments[0], { type: "at", data: { qq: "10001" } });
+  assert.equal(segments.length, 3);
+  assert.deepEqual(segments[0], { type: "reply", data: { id: "1" } });
   assert.equal(segments[1]!.type, "text");
-  assert.equal(segments[1]!.data.text, " ");
-  assert.equal(segments[2]!.type, "text");
-  assert.equal(segments[2]!.data.text, "今日份的女友，只此一日～");
-  assert.equal(segments[3]!.type, "image");
-  assert.match(String(segments[3]!.data.file), /^base64:\/\//);
+  assert.equal(segments[1]!.data.text, "群名片小明宝，今日份的女友，只此一日～");
+  assert.equal(segments[2]!.type, "image");
+  assert.match(String(segments[2]!.data.file), /^base64:\/\//);
 
   assert.equal(h.archive.has(10001), true);
   assert.equal(h.archive.get(10001)!.prompt, "final english prompt from director");
   assert.equal(h.archive.get(10001)!.recipe, "photo");
   assert.equal(h.archive.get(10001)!.style, "s1");
+});
+
+test("缺昵称与群名片 → {name} 置空，仍发图并建档", async (t) => {
+  const h = harness(t);
+  h.generator.handle(event({ group_id: 114, user_id: 10002, sender: { user_id: 10002 } }));
+  await flush();
+
+  assert.equal(h.sends.length, 1);
+  const segments = h.sends[0]!.segments;
+  assert.equal(segments.length, 3);
+  assert.deepEqual(segments[0], { type: "reply", data: { id: "1" } });
+  assert.equal(segments[1]!.type, "text");
+  assert.equal(segments[1]!.data.text, "宝，今日份的女友，只此一日～");
+  assert.equal(segments[2]!.type, "image");
+  assert.equal(h.archive.has(10002), true);
 });
 
 test("导演失败 → 回退中文直拼，仍出图建档", async (t) => {

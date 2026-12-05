@@ -727,8 +727,8 @@ export function buildConfig() {
         const recipes = list("TODAY_GIRL_RECIPES");
         return recipes.length > 0 ? recipes : ["photo"];
       })(),
-      // 配文；trim 空则只发图。
-      text: str("TODAY_GIRL_TEXT", "今日份的女友，只此一日～"),
+      // 配文；trim 空则只发图。支持 {name} 昵称变量（任意位置、多次出现）。
+      text: str("TODAY_GIRL_TEXT", "{name}宝，今日份的女友，只此一日～"),
       // 注入回复模型的画像截断上限（字符）。
       noteMaxChars: num("TODAY_GIRL_NOTE_MAX_CHARS", 300),
       // 档案目录（相对 cwd）；改后需重启。
