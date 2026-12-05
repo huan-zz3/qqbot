@@ -39,6 +39,7 @@ import { VISION_MODEL, describeImage } from "./llm/vision.js";
 import { logger } from "./logger.js";
 import { ModerationHandoff } from "./moderation/handoff.js";
 import { Moderation } from "./moderation/moderation.js";
+import { NewsService } from "./news/service.js";
 import { OneBotClient } from "./onebot/client.js";
 import { isBotStatusEvent, isGroupIncreaseEvent, isHeartbeatEvent, isMessageEvent } from "./onebot/types.js";
 import { OpenCodeAgent } from "./opencode/agent.js";
@@ -428,6 +429,13 @@ async function main(): Promise<void> {
       .join(",");
     todayGirlLog = `on(${tgGroups.size}群[${groupLog}], default_slots=${slots.length}, styles=${styleCount}, recipes=${recipes.join("/")}, tag_recipes=${recipes.length}, dir=${config.todayGirl.dir})`;
   }
+  // 资讯日报与 Mod 追踪：独立旁路。校验已在 validateConfig 做，这里只按开关构造并启动定时器。
+  let news: NewsService | undefined;
+  if (config.news.enabled) {
+    news = new NewsService({ client, power });
+    news.start();
+  }
+
   runtime = new ChatRuntime({
     client,
     decider,
@@ -444,6 +452,8 @@ async function main(): Promise<void> {
     todayGirl,
     // 离线告警（管理员 /警报 手动测试推送）；ALERT_ENABLED=false 时 alerts 为 undefined。
     alert: alerts,
+    // 资讯日报 / Mod 追踪（管理员 /日报 /更新 手动触发）；NEWS_ENABLED=false 时为 undefined。
+    news,
   });
   // 旁路图（今日女友）发成功后写进会话历史，供后续 generate_image 当参考图。
   if (runtime) todayGirl?.setSink(runtime);
@@ -588,8 +598,13 @@ async function main(): Promise<void> {
   const alert = config.alert.enabled
     ? `on(${alertHost}, repeat=${config.alert.repeatMs > 0 ? `${config.alert.repeatMs}ms` : "off"})`
     : "off";
+  // 资讯日报状态：只报群数、触发时间与间隔，不打印提示词内容。
+  const newsLog =
+    config.news.enabled && news
+      ? `on(报表群${config.news.reportGroups.size}/追踪群${config.news.trackGroups.size}, times=${config.news.reportTimes.join("/")}, track=${config.news.trackIntervalMinutes}min)`
+      : "off";
   logger.info(
-    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} llm=${describeLlm(resolveLlm(process.env))} send_interval=${config.onebot.sendIntervalMs}+${config.onebot.sendJitterMs} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} force_reply=${forceReply} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} welcome_image=${welcomeImage} today_girl=${todayGirlLog} alert=${alert} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} power=${power.on ? "on" : "off"}`,
+    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} llm=${describeLlm(resolveLlm(process.env))} send_interval=${config.onebot.sendIntervalMs}+${config.onebot.sendJitterMs} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} force_reply=${forceReply} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} welcome_image=${welcomeImage} today_girl=${todayGirlLog} alert=${alert} news=${newsLog} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} power=${power.on ? "on" : "off"}`,
   );
 
   alerts?.start();
@@ -600,6 +615,7 @@ async function main(): Promise<void> {
     logger.info("退出中…");
     // 排在任何 await 之前：只清定时器、不告警（正常停服的 close 回调不应推假告警）。
     alerts?.dispose();
+    news?.dispose();
     opencode?.dispose();
     await clientFiles?.dispose();
     await agentClient?.dispose();

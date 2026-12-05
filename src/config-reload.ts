@@ -114,6 +114,11 @@ const RESTART_ONLY_KEYS = new Set<string>([
   "EXEC_ENABLED",
   "EXEC_TIMEOUT_MS",
   "EXEC_MAX_OUTPUT_CHARS",
+  // 资讯日报 / Mod 追踪：总开关、日报触发时间与追踪间隔都在启动期创建（cron / interval），
+  // 改后需重启；其余 NEWS_* 调用时现读，热生效。
+  "NEWS_ENABLED",
+  "NEWS_REPORT_TIMES",
+  "NEWS_TRACK_INTERVAL_MINUTES",
 ]);
 
 // 编号式任务变量同样在启动时注入构造器；强制回复编号组的 MODE 依赖 GEN_ENABLED，也按启动项处理。

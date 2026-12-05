@@ -32,6 +32,7 @@ import type { Tool } from "../llm/chat.js";
 import { logger } from "../logger.js";
 import { synthesizeSpeech } from "../llm/tts.js";
 import type { ModerationHandoff } from "../moderation/handoff.js";
+import type { NewsRunResult } from "../news/service.js";
 import type { OneBotClient, SendTarget } from "../onebot/client.js";
 import {
   atTargets,
@@ -105,6 +106,8 @@ export type RuntimeDeps = {
   todayGirl?: Pick<TodayGirl, "handle" | "describe" | "activeIn"> | undefined;
   // 离线告警（管理员 /警报 手动测试推送）；ALERT_ENABLED=false 时为 undefined。
   alert?: { test: () => Promise<void> } | undefined;
+  // 资讯日报 / Mod 追踪（管理员 /日报 /更新 手动触发）；NEWS_ENABLED=false 时为 undefined。
+  news?: { runReport(): Promise<NewsRunResult>; runTrack(): Promise<NewsRunResult> } | undefined;
 };
 
 // 管理员私聊指令 → 目标开关状态。
@@ -207,6 +210,14 @@ export class ChatRuntime {
       }
       if (command === "/警报") {
         void this.alertTest(event.user_id);
+        return;
+      }
+      if (command === "/日报") {
+        void this.newsCommand(event.user_id, "report");
+        return;
+      }
+      if (command === "/更新") {
+        void this.newsCommand(event.user_id, "track");
         return;
       }
       const banCommand = parseBanCommand(command);
@@ -474,6 +485,46 @@ export class ChatRuntime {
       logger.warn(`[admin] ${userId} /警报 -> 推送失败: ${(error as Error).message}`);
       await this.replyAdmin(userId, `测试推送失败：${(error as Error).message}`);
     }
+  }
+
+  /** 管理员 /日报 /更新：手动触发一次资讯日报或追踪；结果按 NewsRunResult 如实回复。 */
+  private async newsCommand(userId: number, kind: "report" | "track"): Promise<void> {
+    const news = this.deps.news;
+    const label = kind === "report" ? "/日报" : "/更新";
+    if (!news) {
+      logger.info(`[admin] ${userId} ${label} -> 未启用`);
+      await this.replyAdmin(userId, "资讯日报未启用（NEWS_ENABLED=false）");
+      return;
+    }
+    let reply: string;
+    try {
+      const result = kind === "report" ? await news.runReport() : await news.runTrack();
+      if (result.kind === "sent") {
+        const what = kind === "report" ? "日报" : "更新提醒";
+        reply = `已发送${what}到 ${result.groups.length} 个群${result.note ? `（${result.note}）` : ""}`;
+      } else if (result.kind === "noop") {
+        if (result.reason === "baseline") {
+          reply =
+            kind === "report" ? "首次运行：已建立基线，本次不发" : "首次运行：已建立追踪基线，之后有更新会推送";
+        } else if (result.reason === "empty") reply = "上游暂无数据，未推送";
+        else reply = "本轮没有更新";
+      } else if (result.kind === "skipped") {
+        if (result.reason === "power") reply = "已停止（/启动 后恢复）";
+        else if (result.reason === "busy") reply = "正在执行上一轮，请稍后再试";
+        else reply = "未配置目标群";
+      } else {
+        reply = `生成失败：${result.reason}`;
+      }
+      logger.info(
+        `[admin] ${userId} ${label} -> ${result.kind}${
+          result.kind === "skipped" || result.kind === "noop" ? `(${result.reason})` : ""
+        }`,
+      );
+    } catch (error) {
+      logger.warn(`[admin] ${userId} ${label} -> 失败: ${(error as Error).message}`);
+      reply = `生成失败：${(error as Error).message}`;
+    }
+    await this.replyAdmin(userId, reply);
   }
 
   /** 停机时清空所有会话的待判断消息，并取消防抖与学习定时器。 */

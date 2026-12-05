@@ -1,0 +1,178 @@
+/**
+ * report.ts —— 日报编排：取热榜与更新源 → 计算变化 → 摘要 → 拼正文 → 发群 → 落盘。
+ *
+ * config.news.* 全部在调用时现读（热生效）。状态只在全部目标群发送成功后才写。
+ */
+import { config } from "../config.js";
+import { logger } from "../logger.js";
+import type { OneBotClient } from "../onebot/client.js";
+import type { DigestEntry, DigestSection, SectionStatus } from "./compose.js";
+import { composeReport } from "./compose.js";
+import { rankChanges, unseenUpdates, updateKey } from "./diff.js";
+import type { SummaryInput } from "./prompt.js";
+import { sendDigest } from "./send.js";
+import { isReportState, readState, writeState } from "./state.js";
+import { summarize } from "./summarize.js";
+import type { NewsItem, NewsRunResult, ReportState, TrendingSnapshot } from "./types.js";
+import { fetchSource } from "./upstream.js";
+
+export type ReportDeps = {
+  client: Pick<OneBotClient, "selfId" | "sendMessage" | "sendForward">;
+  /** data/news/report.json 的绝对/相对路径，由 service 注入。 */
+  stateFile: string;
+};
+
+function brief(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/\s+/g, " ").slice(0, 160);
+}
+
+/** 从 `Steam #1 · 28订阅` 里取订阅数那一段，渲染成「28 订阅」。 */
+function subscriptionText(info?: string): string | undefined {
+  if (!info) return undefined;
+  const last = info
+    .split("·")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .pop();
+  if (!last || !last.endsWith("订阅")) return undefined;
+  return last.replace(/\s*订阅$/, " 订阅");
+}
+
+/** 取 updates 的 info 里真正是版本号的那一段（`Nexus · v5.5.5` → `v5.5.5`）。 */
+function versionText(info?: string): string | undefined {
+  if (!info) return undefined;
+  const parts = info
+    .split("·")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const last = parts[parts.length - 1];
+  if (!last) return undefined;
+  if (parts.length > 1 || !/^(Nexus|Steam)$/i.test(last)) return last;
+  return undefined;
+}
+
+/** 执行一次日报；返回 sent / skipped / failed。 */
+export async function runReport(deps: ReportDeps): Promise<NewsRunResult> {
+  const groups = [...config.news.reportGroups];
+  if (groups.length === 0) {
+    logger.info("[news] 未配置日报目标群，跳过");
+    return { kind: "skipped", reason: "no-groups" };
+  }
+  const previous = await readState(deps.stateFile, isReportState);
+
+  const [trendingResult, updatesResult] = await Promise.allSettled([
+    fetchSource(config.news.sourceTrending),
+    fetchSource(config.news.sourceUpdates),
+  ]);
+  const trendingOk = trendingResult.status === "fulfilled";
+  const updatesOk = updatesResult.status === "fulfilled";
+  if (!trendingOk) logger.warn("[news] 热榜源获取失败，该分组降级", brief(trendingResult.reason));
+  if (!updatesOk) logger.warn("[news] 更新源获取失败，该分组降级", brief(updatesResult.reason));
+  if (!trendingOk && !updatesOk) {
+    logger.warn("[news] 两个源均获取失败，放弃本期且不写状态");
+    return { kind: "failed", reason: "上游两个源均获取失败" };
+  }
+
+  const top = Math.max(0, Math.floor(config.news.reportTop));
+  const trendingItems = trendingOk ? trendingResult.value.slice(0, top) : [];
+  const ranked = trendingOk
+    ? previous
+      ? rankChanges(trendingItems, previous.trending)
+      : // 首次运行没有快照：只给名次，不标「新上榜」。
+        trendingItems.map((item, index) => ({ item, rank: index + 1, change: undefined }))
+    : [];
+
+  let updateItems: NewsItem[] = [];
+  let updatesStatus: SectionStatus;
+  if (!updatesOk) {
+    updatesStatus = "failed";
+  } else if (updatesResult.value.length === 0) {
+    updatesStatus = "empty";
+  } else if (!previous) {
+    // 首次运行：用全量建 seen 基线，本期更新分组省略（none）。
+    updatesStatus = "none";
+  } else {
+    updateItems = unseenUpdates(updatesResult.value, previous.seenUpdateKeys);
+    updatesStatus = updateItems.length > 0 ? "ok" : "none";
+  }
+
+  const trendingStatus: SectionStatus = !trendingOk ? "failed" : trendingItems.length === 0 ? "empty" : "ok";
+
+  const summaryInputs: SummaryInput[] = [
+    ...ranked.map((entry) => ({
+      title: entry.item.title,
+      info: entry.item.extra.info,
+      hover: entry.item.extra.hover,
+      marker: entry.change,
+    })),
+    ...updateItems.map((item) => ({
+      title: item.title,
+      info: item.extra.info,
+      hover: item.extra.hover,
+    })),
+  ];
+  const summary = summaryInputs.length > 0 ? await summarize("report", summaryInputs) : undefined;
+  if (summaryInputs.length > 0 && !summary) logger.warn("[news] 本期无可用摘要，退回纯列表");
+  if (summary) {
+    summaryInputs.forEach((_, index) => {
+      if (!summary.items.has(index + 1)) logger.warn(`[news] 第 ${index + 1} 条缺少摘要，回退 hover`);
+    });
+  }
+
+  const trendingEntries: DigestEntry[] = ranked.map((entry, index) => ({
+    title: entry.item.title,
+    meta: subscriptionText(entry.item.extra.info),
+    summary: summary?.items.get(index + 1),
+    hover: summary ? entry.item.extra.hover : undefined,
+    url: entry.item.url,
+  }));
+  const updateEntries: DigestEntry[] = updateItems.map((item, index) => ({
+    title: item.title,
+    meta: versionText(item.extra.info),
+    summary: summary?.items.get(ranked.length + index + 1),
+    hover: summary ? item.extra.hover : undefined,
+    url: item.url,
+  }));
+
+  const sections: DigestSection[] = [
+    { title: "Steam 热榜", status: trendingStatus, entries: trendingEntries },
+    { title: "Nexus 更新", status: updatesStatus, entries: updateEntries },
+  ];
+  const digest = composeReport(sections, { intro: summary?.intro });
+
+  const sent: number[] = [];
+  const sendErrors: string[] = [];
+  for (const groupId of groups) {
+    try {
+      await sendDigest({ client: deps.client }, groupId, digest);
+      sent.push(groupId);
+    } catch (error) {
+      const message = `发送到群 ${groupId} 失败：${brief(error)}`;
+      sendErrors.push(message);
+      logger.warn(`[news] ${message}`);
+    }
+  }
+  if (sendErrors.length > 0) return { kind: "failed", reason: sendErrors.join("；") };
+
+  // 全部群发送成功后才落盘：单源失败时该源的旧状态原样保留，其余照常更新。
+  const trendingSnapshot: TrendingSnapshot[] = trendingItems.map((item, index) => ({
+    url: item.url,
+    rank: index + 1,
+    title: item.title,
+  }));
+  const nextState: ReportState = {
+    version: 1,
+    trending: trendingOk ? trendingSnapshot : (previous?.trending ?? []),
+    seenUpdateKeys: updatesOk ? updatesResult.value.map(updateKey) : (previous?.seenUpdateKeys ?? []),
+  };
+  try {
+    await writeState(deps.stateFile, nextState);
+  } catch (error) {
+    logger.warn("[news] 日报状态写入失败", brief(error));
+    return { kind: "failed", reason: `状态写入失败：${brief(error)}` };
+  }
+
+  logger.info(`[news] 日报已发送到 ${sent.length} 个群`);
+  return { kind: "sent", groups: sent, note: "日报" };
+}

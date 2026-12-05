@@ -303,6 +303,10 @@ export function buildConfig() {
   // 强制回复按群配置：默认组 + 编号组覆盖，冲突文案供启动时 warn。
   const forceReply = forceReplyGroups();
 
+  // 资讯日报的触发时间：NEWS_REPORT_TIMES 为空时按 ["20:00"] 处理。默认值只在这里体现，
+  // 校验层与实现层都直接读 config.news.reportTimes，避免两处默认值打架。
+  const reportTimes = list("NEWS_REPORT_TIMES");
+
   // 今日女友按群配额：BOT_GROUPS 只解析一次（既给 bot.groups 也给生效群判定）。
   const botGroups = idSet("BOT_GROUPS");
   const todayGirlGroups = idSet("TODAY_GIRL_GROUPS");
@@ -349,6 +353,36 @@ export function buildConfig() {
       repeatMs: num("ALERT_REPEAT_MS", 1800000),
       // 单次推送超时（毫秒）；失败只记日志，不重试。
       timeoutMs: num("ALERT_TIMEOUT_MS", 10000),
+    },
+    // 资讯日报与 Mod 追踪（可选，独立旁路）：定时取上游 NewsNow、组装后发群，不走 decider、
+    // 不写会话历史/长期记忆；受 /启动 /停止 约束，管理员私聊可用 /日报 /更新 手动触发。
+    // NEWS_ENABLED / NEWS_REPORT_TIMES / NEWS_TRACK_INTERVAL_MINUTES 是启动期键（需重启），
+    // 其余键调用时现读（热生效）。校验见 config-validate.ts。
+    news: {
+      // 总开关：改后需重启（组件实例启动期创建）。
+      enabled: bool("NEWS_ENABLED", false),
+      // 上游基址，如 http://10.10.10.22:4444（不含 /api/s）。
+      apiUrl: str("NEWS_API_URL"),
+      // 三个信源 ID（可在 .env 换成别的游戏 key）。
+      sourceTrending: str("NEWS_SOURCE_TRENDING", "game-bannerlord-trending-steam"),
+      sourceUpdates: str("NEWS_SOURCE_UPDATES", "game-bannerlord-updates-nexus"),
+      sourceTrack: str("NEWS_SOURCE_TRACK", "game-bannerlord-track"),
+      // 日报目标群；为空 = 日报停用。
+      reportGroups: idSet("NEWS_REPORT_GROUPS"),
+      // 日报触发时间（HH:MM 列表）；为空时回退 ["20:00"]。改后需重启（cron 启动期创建）。
+      reportTimes: reportTimes.length > 0 ? reportTimes : ["20:00"],
+      // 热榜取前 N 条。
+      reportTop: num("NEWS_REPORT_TOP", 5),
+      // 追踪目标群；为空 = 追踪停用。
+      trackGroups: idSet("NEWS_TRACK_GROUPS"),
+      // 追踪检查间隔（分钟）；改后需重启（interval 启动期创建）。
+      trackIntervalMinutes: num("NEWS_TRACK_INTERVAL_MINUTES", 60),
+      // 上游单请求超时（毫秒）。
+      timeoutMs: num("NEWS_TIMEOUT_MS", 15000),
+      // LLM 调用超时（毫秒）：思考型 provider 需要余量。
+      llmTimeoutMs: num("NEWS_LLM_TIMEOUT_MS", 60000),
+      // 覆盖 LLM system 提示词；空则用内置默认。
+      prompt: str("NEWS_PROMPT"),
     },
     // 机器人身份、白名单与状态文件。
     bot: {

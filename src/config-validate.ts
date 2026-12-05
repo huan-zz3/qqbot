@@ -385,6 +385,54 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
     }
   }
 
+  // 资讯日报 / Mod 追踪：启用时校验上游地址、源 ID、目标群与时限参数。
+  // NEWS_API_URL 不是秘密，可回显；规则见 docs/news-report-plan.md 第 7 节。
+  if (cfg.news.enabled) {
+    let parsedUrl: URL | undefined;
+    try {
+      parsedUrl = new URL(cfg.news.apiUrl);
+    } catch {
+      parsedUrl = undefined;
+    }
+    if (!parsedUrl || (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:")) {
+      errors.push(`NEWS_API_URL 必须是 http(s) URL（当前 ${cfg.news.apiUrl || "空"}）`);
+    }
+    for (const [name, value] of [
+      ["NEWS_SOURCE_TRENDING", cfg.news.sourceTrending],
+      ["NEWS_SOURCE_UPDATES", cfg.news.sourceUpdates],
+      ["NEWS_SOURCE_TRACK", cfg.news.sourceTrack],
+    ] as const) {
+      if (!value) errors.push(`${name} 不能为空（NEWS_ENABLED=true）`);
+    }
+    if (cfg.news.reportGroups.size === 0 && cfg.news.trackGroups.size === 0) {
+      errors.push("NEWS_ENABLED=true 但 NEWS_REPORT_GROUPS 与 NEWS_TRACK_GROUPS 都为空（启用后不会做任何事）");
+    }
+    if (cfg.news.reportGroups.size > 0) {
+      if (cfg.news.reportTimes.length === 0) {
+        errors.push("NEWS_REPORT_GROUPS 非空，但 NEWS_REPORT_TIMES 为空（至少需要一个 HH:MM）");
+      }
+      const badTimes = cfg.news.reportTimes.filter((time) => !/^([01]\d|2[0-3]):[0-5]\d$/.test(time));
+      if (badTimes.length > 0) {
+        errors.push(`NEWS_REPORT_TIMES 含非法时间（须为 HH:MM）：${badTimes.join("、")}`);
+      }
+      if (!Number.isInteger(cfg.news.reportTop) || cfg.news.reportTop <= 0) {
+        errors.push(`NEWS_REPORT_TOP 必须是正整数（当前 ${cfg.news.reportTop}）`);
+      }
+    }
+    if (cfg.news.trackGroups.size > 0) {
+      if (!Number.isInteger(cfg.news.trackIntervalMinutes) || cfg.news.trackIntervalMinutes <= 0) {
+        errors.push(`NEWS_TRACK_INTERVAL_MINUTES 必须是正整数（当前 ${cfg.news.trackIntervalMinutes}）`);
+      }
+    }
+    const newsPositives: [string, number][] = [
+      ["NEWS_TIMEOUT_MS", cfg.news.timeoutMs],
+      ["NEWS_LLM_TIMEOUT_MS", cfg.news.llmTimeoutMs],
+    ];
+    for (const [name, value] of newsPositives) {
+      if (!(value > 0)) errors.push(`${name} 必须为正数（当前 ${value}）`);
+    }
+  }
+
   // 会话历史：maxAgeMs 0 表示关闭按时间裁剪；上下文窗口不能超过保留环（否则会被静默裁掉）。
   // maxMessages 必须 >= 1：runtime 判断「最后一条非 shadow 记录」依赖 recent(maxMessages) 覆盖全部保留记录。
   if (!Number.isInteger(cfg.history.maxMessages) || cfg.history.maxMessages < 1) {

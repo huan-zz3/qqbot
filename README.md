@@ -532,6 +532,47 @@ TODAY_GIRL_1_QUOTA=12:00-18:00:5
 - 每条命令有重叠守卫：上一次仍在执行时本次跳过并记日志，避免长命令堆叠。
 - `EXEC_ENABLED=true` 时，任务数为 0、任一条成对变量缺一、或 cron 表达式非法，都会在**启动时报错退出**，避免静默不执行。
 
+## 资讯日报与 Mod 追踪（可选）
+
+对接自建的 [NewsNow](https://github.com/ourongxing/newsnow) 实例，把骑砍2 的 Mod 资讯整理后发群。两条线互相独立，都不经过 decider / 回复模型流程，也不写入会话历史或长期记忆；两者都受 `/启动` `/停止` 约束。
+
+- **日报**：每天在 `NEWS_REPORT_TIMES` 列出的每个时刻，发一组消息：先一条「标题 + 导语 + 分组目录」，再一条合并转发（每条资讯一个节点）。热榜带与上次相比的「新上榜 / ↑n / ↓n」标注，更新部分只报上次之后的新增条目。
+- **追踪**：每 `NEWS_TRACK_INTERVAL_MINUTES` 分钟查一次 `track` 源，某个 mod 的更新时间或版本信息变化就推一组同样的「摘要 + 合并转发」；一轮多个变动合成一条。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `NEWS_ENABLED` | false | 总开关 |
+| `NEWS_API_URL` | 空 | 上游基址，如 `http://10.10.10.22:4444` |
+| `NEWS_SOURCE_TRENDING` | `game-bannerlord-trending-steam` | 日报热榜源 ID |
+| `NEWS_SOURCE_UPDATES` | `game-bannerlord-updates-nexus` | 日报更新源 ID |
+| `NEWS_SOURCE_TRACK` | `game-bannerlord-track` | 追踪源 ID |
+| `NEWS_REPORT_GROUPS` | 空 | 日报目标群，逗号分隔；为空表示日报停用 |
+| `NEWS_REPORT_TIMES` | `20:00` | 日报时刻，`HH:MM`，多个用逗号分隔（如 `09:00,20:00`） |
+| `NEWS_REPORT_TOP` | 5 | 热榜取前 N 条 |
+| `NEWS_TRACK_GROUPS` | 空 | 追踪目标群，逗号分隔；为空表示追踪停用 |
+| `NEWS_TRACK_INTERVAL_MINUTES` | 60 | 追踪检查间隔（分钟） |
+| `NEWS_TIMEOUT_MS` | 15000 | 上游单请求超时 |
+| `NEWS_LLM_TIMEOUT_MS` | 60000 | 摘要模型调用超时 |
+| `NEWS_PROMPT` | 空 | 覆盖摘要模型的 system 提示词；留空用内置默认 |
+
+`NEWS_PROMPT` 覆盖后**仍须要求模型输出同一 JSON 结构**（`{"intro":"…","items":[{"i":1,"s":"…"}]}`），否则校验不通过、整期退回纯列表。
+
+说明：
+
+- **时区固定为 `Asia/Shanghai`**（与定时群发一致）；`NEWS_REPORT_TIMES` 只写 `HH:MM`，不要写 cron。
+- **每次发两条消息**：第一条是「标题 + 导语 + 分组目录」，第二条是合并转发（每条资讯一个节点：标题、摘要、链接）。当天某个分组没有新增就整段省略，不显示「今日无更新」；所有分组都为空时只发标题 +「今日暂无新内容」，不发转发。合并转发失败会自动退回一条普通文本。
+- **有效检测延迟 = max(检查间隔, 上游该源的刷新间隔)**。上游各源默认 6 小时刷新、30 分钟缓存，所以 `NEWS_TRACK_INTERVAL_MINUTES=60` 也不会比 6 小时更快；要更快只能改上游部署的 `mods.json` interval。
+- **首次运行静默建基线**：两条线第一次跑只记录当前状态，不补发历史；之后只报真正的新增 / 变动。
+- **模型失败退回纯列表**：摘要模型超时或输出不合法时，日报和追踪照常发出，只是没有中文摘要与导语；不会因为模型挂了而漏发。
+- **单源失败降级不取消**：日报里某个源抓取失败时该分组显示一行「获取失败」，其余分组照发；两个源全失败才放弃本期。没有新增的分组会整段省略。失败分组对应的旧状态会保留，不会把已报过的内容当新增重报一遍。
+- **失败只在日志里**：定时任务失败不往群里发任何消息；手动指令失败才会在私聊回一句原因。
+- 首次运行如果恰好更新源抓取失败，热榜快照会先落盘、更新基线留空；等更新源恢复的那一期会把当前窗口内的更新当作新增推一次。
+- 目标群集合为空的那条线视为停用（例如只配 `NEWS_TRACK_GROUPS` 就只跑追踪）。
+- 管理员私聊可用 `/日报`、`/更新` 手动触发一次，发到对应配置的全部群；`/日报` 也受 `/启动` `/停止` 约束。
+- 状态文件在 `data/news/report.json` 与 `data/news/track.json`，损坏时会归档为 `.corrupt-<时间戳>` 并按首次运行重建。
+- `NEWS_ENABLED=true` 时，`NEWS_API_URL` 非法、三个源 ID 为空、两个群集合都为空、`HH:MM` 格式错误或数值项非正，都会在**启动时报错退出**，避免静默不发。
+- `NEWS_ENABLED`、`NEWS_REPORT_TIMES`、`NEWS_TRACK_INTERVAL_MINUTES` 需要重启才生效；其余 `NEWS_*` 可在 `/重载` 后热生效。
+
 ## 离线告警（可选）
 
 NotRainMeow 后端（WS 服务端）掉线或 QQ 账号离线时，通过 [ntfy](https://ntfy.sh) 推一条手机通知。这条链路**独立于 NotRainMeow**（直接 HTTP 出口），所以 NotRainMeow 挂了也发得出去。
@@ -589,6 +630,18 @@ src/
 │   └── scheduler.ts      定时群发：按 cron 向指定群发固定文本（含共用的 createCronJob / 时区）
 ├── exec/
 │   └── cron-exec.ts      定时执行本地 shell 命令（多条，只写日志）
+├── news/
+│   ├── service.ts        cron / interval / busy 锁 / 手动触发入口
+│   ├── upstream.ts       上游取数（双协议 fetch + 超时）
+│   ├── diff.ts           排名变化、更新增量、追踪变动（纯逻辑）
+│   ├── time.ts           HH:MM → cron（纯逻辑）
+│   ├── state.ts          data/news/ 读写（原子写 + 损坏归档）
+│   ├── prompt.ts         摘要提示词与输入清洗
+│   ├── summarize.ts      摘要模型调用与 JSON 校验
+│   ├── compose.ts        摘要条 + 详情节点拼装（纯逻辑）
+│   ├── send.ts           摘要条 + 合并转发两条消息（含回退）
+│   ├── report.ts         日报编排
+│   └── track.ts          追踪编排
 ├── chat/
 │   ├── runtime.ts        会话：防抖、判断、回复、发送、触发记忆整理
 │   ├── gate.ts           decider 问题与阈值、无 decider 时的兜底
