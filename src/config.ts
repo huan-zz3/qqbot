@@ -90,6 +90,10 @@ function idSet(name: string): Set<number> {
 export const DEFAULT_TODAY_GIRL_DIRECTOR_PROMPT =
   "你是绘图提示词的改写器。输入可能包含四段：风格要求、英文标签、中文描述、需要避免；缺哪段就忽略哪段。把各段合并成一段英文绘图提示词：保留画面主体、构图、动作与关键细节，落实风格要求，融入英文标签，并避开「需要避免」列出的内容。只输出这一段英文提示词，不要解释、不要引号、不要 Markdown、不要中文。";
 
+/** BAN_PROMPT 未配置时给模型的封禁工具说明；只写机制事实，不写语气/示例句。 */
+export const DEFAULT_BAN_PROMPT =
+  "你可以永久封禁当前聊天记录里出现过的某个人：封禁后对方的消息不再进入聊天与记忆，并需要管理员手动解封才能恢复。调用 ban_user 时，user 填目标的显示名或 QQ 号，只能指定聊天记录里出现过的人；reason 写清封禁理由，会连同触发消息与最近的聊天记录私聊通知管理员。";
+
 /** 强制回复模式：text = 正常文字回复；image = 只画一张图、不写正文。 */
 export type ForceReplyMode = "text" | "image";
 
@@ -795,6 +799,13 @@ export function buildConfig() {
         text: str("MODERATION_BAN_TEXT"),
         seconds: num("MODERATION_BAN_SECONDS", 600),
       },
+    },
+    // 回复模型的永久封禁工具：由模型调用，写入永久名单并私聊通知管理员。
+    ban: {
+      enabled: bool("BAN_ENABLED", false),
+      groups: idSet("BAN_GROUPS"),
+      prompt: str("BAN_PROMPT", DEFAULT_BAN_PROMPT),
+      notifyContext: num("BAN_NOTIFY_CONTEXT", 5),
     },
     // 定时群发：按一条 cron（时区固定 Asia/Shanghai）在到点时向指定群各发一条固定文本；
     // 受 /启动 /停止 电源开关约束。配置非法时报错（见 config-validate.ts / index.ts）。

@@ -51,6 +51,7 @@ import type { OpenCodeAgent } from "../opencode/agent.js";
 import type { TodayGirl } from "../today-girl/today-girl.js";
 import type { McpSearch } from "../search/mcp-search.js";
 import { archiveKindOf, type ArchiveRequest } from "./archive.js";
+import { banUserTool } from "./ban-tool.js";
 import {
   banUser,
   bannedIds,
@@ -499,6 +500,15 @@ export class ChatRuntime {
     }
   }
 
+  /** 封禁成功后私聊所有管理员；fire-and-forget，失败只 warn（封禁已生效，不回滚）。 */
+  private notifyBan(text: string): void {
+    for (const userId of config.bot.adminUsers) {
+      void this.deps.client.sendMessage({ userId }, [textSegment(text)]).catch((error) => {
+        logger.warn(`[ban] 管理员 ${userId} 封禁通知发送失败: ${(error as Error).message}`);
+      });
+    }
+  }
+
   /** 管理员 /警报：主动推一条 ntfy 测试消息，验证告警通道。失败只回复文本，不抛。 */
   private async alertTest(userId: number): Promise<void> {
     const alert = this.deps.alert;
@@ -828,6 +838,25 @@ export class ChatRuntime {
         logger.warn(`[gen] ${session.key} 构造生图工具失败，本次不挂生图：`, (error as Error).message);
       }
     }
+    // 封禁工具：只在普通群聊轮挂载（私聊/强制生图轮不挂）；群白名单为空表示全部 BOT_GROUPS。
+    const banGroupId = session.scope === "group" ? session.target.groupId : undefined;
+    let banTool: Tool | undefined;
+    if (
+      !forcedImage &&
+      config.ban.enabled &&
+      banGroupId !== undefined &&
+      (config.ban.groups.size === 0 || config.ban.groups.has(banGroupId))
+    ) {
+      banTool = banUserTool({
+        records,
+        trigger: target,
+        groupId: banGroupId,
+        groupLabel: session.label,
+        notifyContext: config.ban.notifyContext,
+        apply: (id) => banUser(id, { selfId: this.deps.client.selfId, admins: config.bot.adminUsers }),
+        notify: (text) => this.notifyBan(text),
+      });
+    }
     let generated: ReplyPart[];
     try {
       generated = await generateReply(
@@ -884,6 +913,7 @@ export class ChatRuntime {
                 }
               : undefined,
           imageGen: imageTool,
+          banUser: banTool,
           // 强制生图轮不挂 opencode，回调不会被消费：不传，避免误导。
           onOpencodeStart: forcedImage ? undefined : onOpencodeStart,
         },

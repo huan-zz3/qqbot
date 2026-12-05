@@ -124,6 +124,10 @@ export function buildSystemPrompt(ctx: ReplyContext, toolNames: string[], search
     // 生图说明：来自 config.gen.prompt（env 可覆盖）。
     lines.push(config.gen.prompt);
   }
+  if (toolNames.includes("ban_user")) {
+    // 封禁工具说明：来自 config.ban.prompt（env 可覆盖，留空用内置默认）。
+    lines.push(config.ban.prompt);
+  }
   if (config.voice.enabled) {
     // 语音标记说明：来自 config.voice.prompt（env 可覆盖）。
     lines.push(config.voice.prompt);
@@ -530,6 +534,8 @@ export type ReplyTools = {
   sendClient?: { fileName: string; send: () => Promise<string> };
   // 已装配好的生图工具（image-gen.ts imageGenTool 的产物，含本批参考图与回调）。
   imageGen?: Tool;
+  // 已装配好的封禁工具（ban-tool.ts banUserTool 的产物，含本批记录与通知回调）。
+  banUser?: Tool;
   // opencode 开始执行时的一次性通知（如“正在查看”）；缺省表示不发。
   onOpencodeStart?: () => void | Promise<void>;
 };
@@ -582,6 +588,10 @@ export async function generateReply(ctx: ReplyContext, backends: ReplyTools): Pr
   // 生图独立成组：一次回复最多画一张（imageGenTool 内部另有同轮去重），一轮即封顶。
   if (backends.imageGen) {
     groups.push({ name: "image", label: "生图", tools: [backends.imageGen], maxRounds: 1 });
+  }
+  // 封禁独立成组：两轮上限是刻意的（解析失败可重试一次）；工具内部另有 done 保证只封一人。
+  if (backends.banUser) {
+    groups.push({ name: "ban", label: "封禁", tools: [backends.banUser], maxRounds: 2 });
   }
   const toolNames = groups.flatMap((group) => group.tools.map((tool) => tool.definition.function.name));
   const messages: ChatMessage[] = [

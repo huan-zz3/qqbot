@@ -458,6 +458,21 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
     );
   }
 
+  // 模型封禁工具：启用时必须通知得到人、上下文条数合法、白名单群都在 BOT_GROUPS 内。
+  if (cfg.ban.enabled) {
+    if (cfg.bot.adminUsers.size === 0) {
+      errors.push("BAN_ENABLED=true 但 BOT_ADMIN_USERS 为空（封禁通知没有接收者）");
+    }
+    if (!Number.isInteger(cfg.ban.notifyContext) || cfg.ban.notifyContext < 0) {
+      errors.push(`BAN_NOTIFY_CONTEXT 必须是 ≥0 的整数（当前 ${cfg.ban.notifyContext}）`);
+    }
+    for (const groupId of cfg.ban.groups) {
+      if (!cfg.bot.groups.has(groupId)) {
+        errors.push(`BAN_GROUPS 里的群 ${groupId} 不在 BOT_GROUPS 内`);
+      }
+    }
+  }
+
   // 封禁判定早于管理员判定：误封管理员等于把唯一的管理入口锁死（只能手改 .env 才能救）。
   const lockedOut = [...cfg.bot.bannedUsers].filter((id) => cfg.bot.adminUsers.has(id));
   if (lockedOut.length > 0) {
