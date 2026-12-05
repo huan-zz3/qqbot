@@ -167,7 +167,7 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3846622942
   - **不传自定义 `maxTokens`**：跟随 `config.llm.maxTokens`。项目已记录「思考开启时小 `maxTokens` 会被 reasoning tokens 吃光导致正文为空」，另设一套更小的预算会重蹈覆辙
   - **不使用 `completeJson`**：它签名固定、且自带一次解析重试，与本节「不重试」矛盾；`summarize` 自己调 `completeChat` 并自写校验
 - provider 跟随 `LLM_PROVIDER`，不新增密钥
-- system：内置默认提示词，可由 `NEWS_PROMPT` 整体替换。**替换后仍必须要求输出同一 JSON 结构**（提示词里写明契约，README 同步提醒）
+- system：内置默认提示词，可由 `NEWS_LLM_PROMPT` 整体替换。**替换后仍必须要求输出同一 JSON 结构**（提示词里写明契约，README 同步提醒）
 - user：结构化条目列表，每项含编号、标题、`extra.info`、`hover` 截断 120 字、变化标记（仅日报热榜）
 - 要求输出 JSON：
 
@@ -203,9 +203,12 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3846622942
 | `NEWS_TRACK_INTERVAL_MINUTES` | num | `60` | 追踪检查间隔（分钟） | 需重启 |
 | `NEWS_TIMEOUT_MS` | num | `15000` | 上游单请求超时 | 是 |
 | `NEWS_LLM_TIMEOUT_MS` | num | `60000` | LLM 调用超时（思考型 provider 需要余量） | 是 |
-| `NEWS_PROMPT` | str | 空 | 覆盖 LLM system 提示词；空则用内置默认 | 是 |
+| `NEWS_LLM_PROMPT` | str | 空 | 覆盖摘要模型的 system 提示词；空则用内置默认 | 是 |
+| `NEWS_PROMPT` | str | 空 | 注入回复模型的资讯功能说明（`NEWS_ENABLED=true` 时进 system 提示词静态块）；空则用内置默认 | 是 |
 
 **实现约束**：标「是」的键必须由 `upstream.ts` / `report.ts` / `track.ts` 在**调用时**现读 `config.news.*`，不得在构造器缓存——否则热重载就是空头支票。`RESTART_ONLY_KEYS` 只追加三个启动期键：`NEWS_ENABLED`、`NEWS_REPORT_TIMES`、`NEWS_TRACK_INTERVAL_MINUTES`（cron 与 interval 不会因 `/重载` 重建）。
+
+`NEWS_PROMPT` 不参与日报/追踪生成，也不注入当期数据；它只在 `NEWS_ENABLED=true` 时由 `buildSystemPrompt` 注入回复模型（与 `GEN_PROMPT` 同属静态块，不按群过滤）。
 
 ## 7. 校验（`config-validate.ts`）
 

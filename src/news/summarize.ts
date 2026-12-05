@@ -35,7 +35,7 @@ export async function summarize(
   if (items.length === 0) return undefined;
   let content: string | null | undefined;
   try {
-    const response = await completeChat(buildSummaryMessages(kind, items, config.news.prompt), {
+    const response = await completeChat(buildSummaryMessages(kind, items, config.news.llmPrompt), {
       maxTokens: config.llm.maxTokens,
       json: true,
       timeoutMs: config.news.llmTimeoutMs,

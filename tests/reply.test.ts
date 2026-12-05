@@ -25,6 +25,8 @@ process.env.REPLY_FORWARD_CHARS = "30";
 process.env.DEEPSEEK_API_KEY = "test-key";
 // send_client 说明段来自 AGENT_CLIENT_PROMPT（config 在 import 时固化），先固定一个可断言的文本。
 process.env.AGENT_CLIENT_PROMPT = "远程排查客户端说明（测试用）。";
+// 资讯说明只在 NEWS_ENABLED 时注入；测试进程不读 .env，需显式打开。
+process.env.NEWS_ENABLED = "true";
 
 // 动态 import：让上面的 env 先于 config.ts 读取（静态 import 会被提升到赋值之前）。
 const {
@@ -231,6 +233,30 @@ test("system prompt explains send_client only when the tool is mounted", () => {
   assert.match(withTool, /远程排查客户端说明（测试用）。/);
   assert.ok(withTool.includes(config.agentClient.prompt));
   assert.doesNotMatch(buildSystemPrompt(ctx, ["opencode"]), /远程排查客户端说明（测试用）。/);
+});
+
+// 资讯说明与 GEN_PROMPT 同为静态块：NEWS_ENABLED 时出现，关闭后整段消失。
+test("system prompt carries the news note only when news is enabled", () => {
+  const ctx = {
+    scope: "group" as const,
+    sessionLabel: "测试群",
+    botName: "小猫",
+    personaIdentity: "",
+    personaRules: "",
+    records: [],
+    pending: new Set<never>(),
+    stickers: [],
+    memories: [],
+    now: Date.now(),
+  };
+  assert.ok(buildSystemPrompt(ctx, []).includes(config.news.prompt));
+  const enabled = config.news.enabled;
+  config.news.enabled = false;
+  try {
+    assert.ok(!buildSystemPrompt(ctx, []).includes(config.news.prompt));
+  } finally {
+    config.news.enabled = enabled;
+  }
 });
 
 // 身份与准则分层：准则独立成段原样注入；身份为空时身份句以句号收尾、不产生悬挂标点；

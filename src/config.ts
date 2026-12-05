@@ -297,6 +297,11 @@ export function buildConfig() {
   const DEFAULT_VOICE_PROMPT =
     "在 send_reply 的 text 里单独一行、行首写 [语音] 会让这一行文字合成语音发出，不再发文字；写成 [语音:happy] 可指定情绪，可选 happy、sad、angry、fearful、disgusted、surprised、calm。这一行里的 @ 与 QQ 小黄脸标记不会被念出来；表情包请放在 stickers 参数里。";
 
+  // NEWS_PROMPT 未配置时给回复模型的资讯功能说明；NEWS_ENABLED 时注入 system 提示词静态块。
+  // 只讲机制、不含当期内容；措辞是事实陈述 + 防编造护栏。
+  const DEFAULT_NEWS_PROMPT =
+    "后台会定时向配置的群发布骑砍2 资讯：一份「资讯日报」包含 Steam 热榜（带名次变化标注）与 Nexus 的 Mod 更新增量，另一份「Mod 更新追踪」在有 mod 更新时推送。这些消息由定时任务直接发出，不经过你，你也看不到具体内容；被问到具体条目、发送时间或为什么没收到时，如实说明以上面的消息为准，不要编造。";
+
   // OPENCODE_ARGS 未配置时，默认以 `acp` 子命令启动（JSON-RPC over stdio 的 agent）。
   const opencodeArgs = list("OPENCODE_ARGS");
 
@@ -381,8 +386,10 @@ export function buildConfig() {
       timeoutMs: num("NEWS_TIMEOUT_MS", 15000),
       // LLM 调用超时（毫秒）：思考型 provider 需要余量。
       llmTimeoutMs: num("NEWS_LLM_TIMEOUT_MS", 60000),
-      // 覆盖 LLM system 提示词；空则用内置默认。
-      prompt: str("NEWS_PROMPT"),
+      // 覆盖日报/追踪摘要模型的 system 提示词；空则用内置默认（src/news/prompt.ts 的 DEFAULT_NEWS_LLM_PROMPT）。
+      llmPrompt: str("NEWS_LLM_PROMPT"),
+      // 注入回复模型的资讯功能说明；NEWS_ENABLED 时生效，空则用内置默认。
+      prompt: str("NEWS_PROMPT", DEFAULT_NEWS_PROMPT),
     },
     // 机器人身份、白名单与状态文件。
     bot: {

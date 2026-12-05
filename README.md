@@ -553,14 +553,16 @@ TODAY_GIRL_1_QUOTA=12:00-18:00:5
 | `NEWS_TRACK_INTERVAL_MINUTES` | 60 | 追踪检查间隔（分钟） |
 | `NEWS_TIMEOUT_MS` | 15000 | 上游单请求超时 |
 | `NEWS_LLM_TIMEOUT_MS` | 60000 | 摘要模型调用超时 |
-| `NEWS_PROMPT` | 空 | 覆盖摘要模型的 system 提示词；留空用内置默认 |
+| `NEWS_LLM_PROMPT` | 空 | 覆盖摘要模型的 system 提示词；留空用内置默认 |
+| `NEWS_PROMPT` | 空 | 注入回复模型的资讯功能说明（`NEWS_ENABLED=true` 时生效）；留空用内置默认 |
 
-`NEWS_PROMPT` 覆盖后**仍须要求模型输出同一 JSON 结构**（`{"intro":"…","items":[{"i":1,"s":"…"}]}`），否则校验不通过、整期退回纯列表。
+`NEWS_LLM_PROMPT` 覆盖后**仍须要求模型输出同一 JSON 结构**（`{"intro":"…","items":[{"i":1,"s":"…"}]}`），否则校验不通过、整期退回纯列表。
 
 说明：
 
 - **时区固定为 `Asia/Shanghai`**（与定时群发一致）；`NEWS_REPORT_TIMES` 只写 `HH:MM`，不要写 cron。
 - **每次发两条消息**：第一条是「标题 + 导语 + 分组目录」，第二条是合并转发（每条资讯一个节点：标题、摘要、链接）。当天某个分组没有新增就整段省略，不显示「今日无更新」；所有分组都为空时只发标题 +「今日暂无新内容」，不发转发。合并转发失败会自动退回一条普通文本。
+- **回复模型也知道这个功能**：`NEWS_ENABLED=true` 时，`NEWS_PROMPT` 的说明会注入回复模型的 system 提示词（群聊、私聊都注入，不按目标群过滤）。它只讲机制、不含当期内容；被问到具体条目时，模型应说明以群里收到的消息为准，不会编造。
 - **有效检测延迟 = max(检查间隔, 上游该源的刷新间隔)**。上游各源默认 6 小时刷新、30 分钟缓存，所以 `NEWS_TRACK_INTERVAL_MINUTES=60` 也不会比 6 小时更快；要更快只能改上游部署的 `mods.json` interval。
 - **首次运行静默建基线**：两条线第一次跑只记录当前状态，不补发历史；之后只报真正的新增 / 变动。
 - **模型失败退回纯列表**：摘要模型超时或输出不合法时，日报和追踪照常发出，只是没有中文摘要与导语；不会因为模型挂了而漏发。
@@ -572,6 +574,7 @@ TODAY_GIRL_1_QUOTA=12:00-18:00:5
 - 状态文件在 `data/news/report.json` 与 `data/news/track.json`，损坏时会归档为 `.corrupt-<时间戳>` 并按首次运行重建。
 - `NEWS_ENABLED=true` 时，`NEWS_API_URL` 非法、三个源 ID 为空、两个群集合都为空、`HH:MM` 格式错误或数值项非正，都会在**启动时报错退出**，避免静默不发。
 - `NEWS_ENABLED`、`NEWS_REPORT_TIMES`、`NEWS_TRACK_INTERVAL_MINUTES` 需要重启才生效；其余 `NEWS_*` 可在 `/重载` 后热生效。
+- 从旧配置升级时，原先写在 `NEWS_PROMPT` 的摘要提示词需要改到 `NEWS_LLM_PROMPT`；`NEWS_PROMPT` 现在是注入回复模型的说明。
 
 ## 离线告警（可选）
 

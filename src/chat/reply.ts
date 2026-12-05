@@ -130,6 +130,11 @@ export function buildSystemPrompt(ctx: ReplyContext, toolNames: string[], search
     // 语气词标签只在后端支持时给出，否则模型可能写出无效标签。
     if (supportsTags()) lines.push(`可以在语音文本里写语气词标签：${VOICE_TAG_LIST}`);
   }
+  if (config.news.enabled) {
+    // 资讯功能说明：来自 config.news.prompt（NEWS_PROMPT，留空用内置默认）。
+    // 与 GEN_PROMPT 同属静态块：能力启用即注入，不按群过滤（私聊、强制生图轮也带）。
+    lines.push(config.news.prompt);
+  }
   // —— 表情包清单：全局、变更极罕见（按 id 升序，见 stickers.list()）——
   if (ctx.stickers.length > 0) {
     // 编号清单与 send_reply 的 stickers 参数一一对应。
