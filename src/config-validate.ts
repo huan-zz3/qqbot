@@ -28,7 +28,9 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
   } else {
     const spec = PROVIDERS[cfg.llm.provider]!;
     const resolved = resolveLlm(process.env);
-    if (!resolved.apiKey) errors.push(`LLM_PROVIDER=${cfg.llm.provider} 但缺少 ${spec.apiKeyEnv}`);
+    if (spec.requiresApiKey && !resolved.apiKey) {
+      errors.push(`LLM_PROVIDER=${cfg.llm.provider} 但缺少 ${spec.apiKeyEnv}`);
+    }
     const allowed = reasoningLevelsFor(cfg.llm.provider);
     if (!(allowed as readonly string[]).includes(reasoning)) {
       errors.push(`LLM_REASONING 在 ${cfg.llm.provider} 下只能是 ${allowed.join("/")}（当前 ${reasoning}）`);

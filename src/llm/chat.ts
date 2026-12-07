@@ -142,6 +142,9 @@ export type CompleteOptions = {
   timeoutMs?: number;
 };
 
+/** 无鉴权后端用的占位密钥：只为满足 openai SDK「apiKey 不能为空串」的构造要求。 */
+const KEYLESS_API_KEY = "sk-no-key";
+
 /**
  * 给 SDK 用的 fetch：双协议包装。
  *
@@ -197,7 +200,10 @@ export async function completeChat(
   dumpPrompt("llm", body);
 
   const client = new OpenAI({
-    apiKey: llm.apiKey,
+    // openai SDK 要求 apiKey 非空串（空串会抛 Missing credentials）。无鉴权的本地后端
+    // （requiresApiKey=false）给一个占位值，服务端不校验；需要密钥的 provider 由
+    // config-validate 保证 apiKey 非空。
+    apiKey: llm.apiKey || (llm.provider.requiresApiKey ? "" : KEYLESS_API_KEY),
     baseURL: llm.baseUrl,
     // SDK 默认重试 2 次、超时 10 分钟，都必须覆盖，否则与手写 fetch 的行为漂移。
     maxRetries: 0,

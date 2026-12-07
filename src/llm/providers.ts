@@ -10,7 +10,8 @@
  *   `LLM_BASE_URL`。否则切换 provider 时旧端点会被沿用到新 provider 上，「切一行」就不成立。
  * - 思考强度是统一词表（off/low/medium/high），各 provider 自己翻译成自己的参数：
  *   deepseek 用 `thinking.type`（只有开/关两档，故只允许 off|high），
- *   commandcode 用 `reasoning_effort`。翻译结果直接 spread 进请求体，未知字段原样透传。
+ *   commandcode 与 local 用 `reasoning_effort`（local 的 off 翻译成 none）。
+ *   翻译结果直接 spread 进请求体，未知字段原样透传。
  * - 本模块只读环境、不发请求、不抛除「未知 provider」之外的错；合法性校验在
  *   config-validate.ts（它负责把非法值变成启动失败或整批拒绝重载）。
  * - 绝不把 apiKey 放进任何日志文案（describeLlm 只拼 provider/model/reasoning）。
@@ -42,14 +43,17 @@ export type ProviderSpec = {
   modelEnv: string;
   /** 是否接受图像输入（决定带参考图时能不能用导演）。 */
   supportsImages: boolean;
+  /** 是否必须配密钥；false 表示该后端无鉴权，缺 key 不算配置错误。 */
+  requiresApiKey: boolean;
   /** 把统一思考强度翻译成该 provider 的请求体字段。 */
   reasoningParams(level: ReasoningLevel): Record<string, unknown>;
 };
 
 /**
- * 已登记的 provider。只放真正要用的两个：
+ * 已登记的 provider。只放真正要用的三个：
  * - deepseek：官方端点，默认模型 `deepseek-flash` 收图、只有开/关思考；
- * - commandcode：聚合端点，收图、思考强度可细分。
+ * - commandcode：聚合端点，收图、思考强度可细分；
+ * - local：无鉴权的本地 llama.cpp / llama-server 端点，收图，思考强度走 `reasoning_effort`。
  */
 export const PROVIDERS: Record<string, ProviderSpec> = {
   deepseek: {
@@ -60,6 +64,7 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
     baseUrlEnv: "DEEPSEEK_BASE_URL",
     modelEnv: "DEEPSEEK_MODEL",
     supportsImages: true,
+    requiresApiKey: true,
     // DeepSeek 只有「开/关」：非 off 一律按最高档处理（词表里 deepseek 只放行 off|high）。
     reasoningParams: (level) => ({ thinking: { type: level === "off" ? "disabled" : "enabled" } }),
   },
@@ -71,7 +76,21 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
     baseUrlEnv: "COMMANDCODE_BASE_URL",
     modelEnv: "COMMANDCODE_MODEL",
     supportsImages: true,
+    requiresApiKey: true,
     reasoningParams: (level) => ({ reasoning_effort: level }),
+  },
+  local: {
+    name: "local",
+    // llama-server 默认监听 8080；实际地址用 LOCAL_BASE_URL 覆盖。
+    baseUrl: "http://127.0.0.1:8080/v1",
+    model: "qwen4-35b-a3b-ud-iq4_xs",
+    apiKeyEnv: "LOCAL_API_KEY",
+    baseUrlEnv: "LOCAL_BASE_URL",
+    modelEnv: "LOCAL_MODEL",
+    supportsImages: true,
+    requiresApiKey: false,
+    // llama-server 用 reasoning_effort；"none" 表示关（实测 reasoning_tokens=0）。
+    reasoningParams: (level) => ({ reasoning_effort: level === "off" ? "none" : level }),
   },
 };
 
@@ -92,6 +111,8 @@ export type ResolvedLlm = {
   reasoning: ReasoningLevel;
   /** 是否接受图像输入（= provider.supportsImages）。 */
   supportsImages: boolean;
+  /** 是否必须配密钥（= provider.requiresApiKey）。 */
+  requiresApiKey: boolean;
 };
 
 /** 去掉 URL 末尾的所有斜杠，避免拼出双斜杠路径。 */
@@ -121,6 +142,7 @@ export function resolveLlm(env: Record<string, string | undefined>): ResolvedLlm
     apiKey: env[provider.apiKeyEnv]?.trim() ?? "",
     reasoning,
     supportsImages: provider.supportsImages,
+    requiresApiKey: provider.requiresApiKey,
   };
 }
 

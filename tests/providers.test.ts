@@ -63,6 +63,42 @@ test("未知 provider 抛错，错误信息列出可用项", () => {
   assert.throws(() => resolveLlm({ LLM_PROVIDER: "nope" }), /deepseek\/commandcode/);
 });
 
+test("local：无鉴权本地端点，默认端点/模型取 specs，apiKey 留空", () => {
+  const resolved = resolveLlm({ LLM_PROVIDER: "local" });
+  assert.equal(resolved.provider.name, "local");
+  assert.equal(resolved.baseUrl, "http://127.0.0.1:8080/v1");
+  assert.equal(resolved.model, "qwen4-35b-a3b-ud-iq4_xs");
+  assert.equal(resolved.apiKey, "");
+  assert.equal(resolved.requiresApiKey, false);
+  assert.equal(resolved.supportsImages, true);
+});
+
+test("local 的覆盖项生效，且不串到其它 provider", () => {
+  const resolved = resolveLlm({
+    LLM_PROVIDER: "local",
+    LOCAL_BASE_URL: "http://10.10.10.21:8080/v1/",
+    LOCAL_MODEL: "another-model",
+  });
+  assert.equal(resolved.baseUrl, "http://10.10.10.21:8080/v1");
+  assert.equal(resolved.model, "another-model");
+  // LOCAL_* 只作用于 local：切到 deepseek 时不应生效。
+  const other = resolveLlm({ LLM_PROVIDER: "deepseek", LOCAL_MODEL: "another-model" });
+  assert.equal(other.model, "deepseek-flash");
+});
+
+test("local 的 reasoningParams 用 reasoning_effort，off 翻译成 none", () => {
+  assert.deepEqual(PROVIDERS.local!.reasoningParams("off"), { reasoning_effort: "none" });
+  assert.deepEqual(PROVIDERS.local!.reasoningParams("medium"), { reasoning_effort: "medium" });
+  assert.deepEqual(reasoningLevelsFor("local"), [...REASONING_LEVELS]);
+});
+
+test("requiresApiKey：deepseek/commandcode 为 true，local 为 false", () => {
+  assert.equal(PROVIDERS.deepseek!.requiresApiKey, true);
+  assert.equal(PROVIDERS.commandcode!.requiresApiKey, true);
+  assert.equal(PROVIDERS.local!.requiresApiKey, false);
+  assert.equal(resolveLlm({}).requiresApiKey, true);
+});
+
 test("空或非法的 LLM_REASONING 都按 off 处理", () => {
   assert.equal(resolveLlm({ LLM_REASONING: "" }).reasoning, "off");
   assert.equal(resolveLlm({ LLM_REASONING: "   " }).reasoning, "off");

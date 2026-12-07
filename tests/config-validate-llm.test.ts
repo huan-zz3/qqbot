@@ -75,3 +75,20 @@ test("commandcode + 密钥 + LLM_REASONING=medium：无 LLM 相关错误", () =>
   const llmErrors = errors.filter((error) => error.includes("LLM_PROVIDER") || error.includes("LLM_REASONING"));
   assert.deepEqual(llmErrors, [], `不应出现 LLM 相关错误：${errors.join("；")}`);
 });
+
+test("local 无鉴权：缺 LOCAL_API_KEY 不报错", () => {
+  const errors = check({ provider: "local" }, {
+    LLM_PROVIDER: "local",
+    LOCAL_API_KEY: undefined,
+  });
+  assert.ok(!errors.some((error) => error.includes("LOCAL_API_KEY")), `不应要求 LOCAL_API_KEY：${errors.join("；")}`);
+});
+
+test("local + LLM_REASONING=medium：无 LLM 相关错误", () => {
+  const errors = check({ provider: "local", reasoning: "medium" }, {
+    LLM_PROVIDER: "local",
+    LOCAL_API_KEY: undefined,
+  });
+  const llmErrors = errors.filter((error) => error.includes("LLM_PROVIDER") || error.includes("LLM_REASONING"));
+  assert.deepEqual(llmErrors, [], `不应出现 LLM 相关错误：${errors.join("；")}`);
+});
