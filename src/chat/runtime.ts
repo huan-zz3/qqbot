@@ -91,6 +91,7 @@ type Session = {
   learnPending: ChatRecord[]; // 已回复、等待延迟整理的触发批（窗口内多次回复在此累积）
   learnTimer: NodeJS.Timeout | undefined; // 记忆整理定时器
   sinceBot: number; // 自上次发言/上次强制以来累计的群消息数（仅 GATE_FORCE_REPLY_GROUPS 内的群计）
+  longTasks: number; // 正在执行的长任务数（生图/opencode/send_client）；>0 时直接指向 bot 的消息即时回固定文案
 };
 
 /**
@@ -257,10 +258,28 @@ export class ChatRuntime {
       groupId === undefined ? undefined : this.memberNames.get(`${groupId}:${userId}`);
     const renderContext = { selfId, botName: config.bot.name, atName };
     const text = renderSegments(segments, renderContext);
+
+    const session = this.session(event);
+    const replyTo = replyTargetId(segments);
+    const mentions = atTargets(segments, selfId);
+    const known = replyTo !== undefined ? session.history.byId(replyTo) : undefined;
+    // 长任务进行中：直接指向 bot 的消息立即回一条固定文案（纯图/表情包 @ 同样适用）。
+    if (session.longTasks > 0) {
+      const direct =
+        scope === "private" ||
+        isDirect({
+          atBot: isAtSelf(segments, selfId),
+          replyToBot: replyTo !== undefined && session.history.isBotMessage(replyTo),
+          mentions,
+          quote: known
+            ? { name: known.name, text: known.text, fromBot: known.fromBot, userId: known.userId }
+            : undefined,
+        });
+      if (direct) void this.sendLongTaskReply(session, event);
+    }
     // 渲染后为空（没有可展示内容）的消息直接丢弃。
     if (!text) return;
 
-    const session = this.session(event);
     // 聊天里收到的文件：组装成 FileRef 挂到记录（群聊带群号），供压缩包物料化选取。
     let files: FileRef[] | undefined;
     if (this.deps.materials) {
@@ -279,8 +298,6 @@ export class ChatRuntime {
         logger.info(`[file] ${session.key} 收到文件 ${name} size=${Number.isFinite(size) ? size : "?"} id=${fileId ?? "无"}`);
       }
     }
-    const replyTo = replyTargetId(segments);
-    const mentions = atTargets(segments, selfId);
     // 图片/表情包段只保留有 url 的（仅本地 file 的段无法下载；NotRainMeow 的商城表情是 image+emoji_id 且带 gxh url，会进入 media，但参考图下载仍会拒绝 gif）。
     const media = segments
       .filter((seg) => seg.type === "image" && typeof seg.data.url === "string" && seg.data.url.length > 0)
@@ -301,7 +318,6 @@ export class ChatRuntime {
     };
 
     // 引用消息优先在本地历史里找，找不到再从后端异步拉取。
-    const known = replyTo !== undefined ? session.history.byId(replyTo) : undefined;
     if (known) record.quote = { name: known.name, text: known.text, fromBot: known.fromBot, userId: known.userId };
     const nameMentions = () => mentions.map((userId) => atName(userId) ?? "某人");
     // 先用已知群名片填一遍 @ 名字；解析不到的等 lookupMember 完成后回填。
@@ -364,6 +380,7 @@ export class ChatRuntime {
         learnPending: [],
         learnTimer: undefined,
         sinceBot: 0,
+        longTasks: 0,
       };
       this.sessions.set(key, session);
       // 群名异步加载；失败时 label 保持群号。
@@ -780,6 +797,36 @@ export class ChatRuntime {
     }
   }
 
+  /** 把 fn 标记为该会话的一个长任务：执行期间 longTasks>0，直接指向 bot 的消息即时回固定文案。 */
+  private async withLongTask<T>(session: Session, fn: () => Promise<T>): Promise<T> {
+    session.longTasks += 1;
+    try {
+      return await fn();
+    } finally {
+      session.longTasks -= 1;
+    }
+  }
+
+  /**
+   * 长任务执行期间的固定回复：按模板替换占位符后立即发送，成功只记账（归零 sinceBot）、**不写会话历史**。
+   * 失败只记 warn，不影响正在执行的长任务。
+   */
+  private async sendLongTaskReply(session: Session, event: MessageEvent): Promise<void> {
+    const template = config.reply.longTaskReplyText;
+    if (!template) return;
+    const name = event.sender?.card || event.sender?.nickname || "";
+    const text = template
+      .replaceAll("{name}", name)
+      .replaceAll("{qq}", String(event.user_id))
+      .replaceAll("{group}", session.scope === "group" ? String(session.target.groupId ?? "") : "");
+    try {
+      await this.deps.client.sendMessage(session.target, [replySegment(event.message_id), textSegment(text)]);
+      this.markSent(session, text);
+    } catch (error) {
+      logger.warn(`[send] ${session.key} 长任务固定回复失败:`, (error as Error).message);
+    }
+  }
+
   /**
    * 生成并发送回复：拼上下文 → deepseek 生成（可带生图工具，图片插入片段序列）→ 去掉重复结尾
    * → 分条发送或合并转发 → 安排记忆整理。
@@ -822,10 +869,12 @@ export class ChatRuntime {
     const imageGen = this.deps.imageGen;
     const refs = imageGen ? collectReferences(records) : [];
     const pictures: GeneratedPicture[] = [];
+    // 长任务标记：生图/opencode/send_client 执行期间本会话即时回固定文案（见 handle）。
+    const track = <T>(fn: () => Promise<T>) => this.withLongTask(session, fn);
     let imageTool: Tool | undefined;
     if (imageGen) {
       try {
-        imageTool = imageGenTool({
+        const raw = imageGenTool({
           client: imageGen.client,
           styles: imageGen.styles,
           refs,
@@ -833,6 +882,7 @@ export class ChatRuntime {
           notice: forcedImage ? undefined : (ahead) => this.sendImageNotice(session, ahead),
           onGenerated: (picture) => pictures.push(picture),
         });
+        imageTool = { definition: raw.definition, handler: (args) => track(() => raw.handler(args)) };
       } catch (error) {
         // 风格目录运行期损坏时降级为本次不挂生图，不让整条回复失败。
         logger.warn(`[gen] ${session.key} 构造生图工具失败，本次不挂生图：`, (error as Error).message);
@@ -914,6 +964,8 @@ export class ChatRuntime {
               : undefined,
           imageGen: imageTool,
           banUser: banTool,
+          // 长任务标记透传给 opencode / send_client 工具，执行期间触发固定回复。
+          track,
           // 强制生图轮不挂 opencode，回调不会被消费：不传，避免误导。
           onOpencodeStart: forcedImage ? undefined : onOpencodeStart,
         },

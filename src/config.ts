@@ -771,6 +771,8 @@ export function buildConfig() {
       // 只是防止输出失控的安全上限；长度本身由提示词交给模型把握。
       maxChars: num("REPLY_MAX_CHARS", 1500),
       maxParts: num("REPLY_MAX_PARTS", 40),
+      // 长任务（生图/opencode/send_client）执行期间，直接 @/回复/私聊发消息时即时回的固定文案；留空关闭。
+      longTaskReplyText: str("LONG_TASK_REPLY_TEXT"),
     },
     // 群管理：decider 三问（撤回/禁言/回复），各自独立触发；某项提示词留空即不启用该项。
     moderation: {

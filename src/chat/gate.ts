@@ -128,7 +128,9 @@ export function buildQuestions(botName: string): DeciderQuestions {
  * 视同 bot 自己。decide 的阈值与 runtime 的防抖时长共用此判定，语义保持一致。
  * @param record 消息记录
  */
-export function isDirect(record: ChatRecord): boolean {
+export function isDirect(
+  record: Pick<ChatRecord, "atBot" | "replyToBot" | "mentions" | "quote">,
+): boolean {
   if (record.atBot || record.replyToBot) return true;
   const watched = config.gate.directUsers;
   if (watched.size === 0) return false;

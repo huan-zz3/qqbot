@@ -425,6 +425,8 @@ export function openCodeTool(
     client?: AgentClient;
     onStart?: () => void | Promise<void>;
     onResult?: (text: string) => void;
+    // 长任务标记：包住 agent.run，执行期间 runtime 可对本会话直接提及回固定文案。
+    track?: <T>(fn: () => Promise<T>) => Promise<T>;
   } = {},
 ): Tool {
   // 只属于本次工具实例的标记：保证同一批只通知一次。
@@ -487,7 +489,8 @@ export function openCodeTool(
         await options.onStart();
       }
       // 额外授权目录随本次调用透传：opencode 会在 session/new 时声明，从而能读解压目录。
-      const result = await agent.run(prompt, directory, key, options.dirs ?? [], code || undefined);
+      const run = () => agent.run(prompt, directory, key, options.dirs ?? [], code || undefined);
+      const result = options.track ? await options.track(run) : await run();
       if (result.complete) options.onResult?.(result.text);
       return result.text;
     },
@@ -501,7 +504,12 @@ export function openCodeTool(
  * @param options.fileName 压缩包文件名，用于描述里说明发的是什么。
  * @param options.send 实际发送动作；返回一段给模型看的说明文本。
  */
-export function sendClientTool(options: { fileName: string; send: () => Promise<string> }): Tool {
+export function sendClientTool(options: {
+  fileName: string;
+  send: () => Promise<string>;
+  // 长任务标记：包住发送动作，执行期间 runtime 可对本会话直接提及回固定文案。
+  track?: <T>(fn: () => Promise<T>) => Promise<T>;
+}): Tool {
   return {
     definition: {
       type: "function",
@@ -513,7 +521,7 @@ export function sendClientTool(options: { fileName: string; send: () => Promise<
         parameters: { type: "object", properties: {}, required: [] },
       },
     },
-    handler: async () => options.send(),
+    handler: async () => (options.track ? options.track(() => options.send()) : options.send()),
   };
 }
 
@@ -532,6 +540,8 @@ export type ReplyTools = {
   };
   // send_client 的发送动作；fileName 仅用于工具描述。
   sendClient?: { fileName: string; send: () => Promise<string> };
+  // 长任务标记：包住 opencode / send_client 的长动作；缺省即不标记（执行期间无固定回复）。
+  track?: <T>(fn: () => Promise<T>) => Promise<T>;
   // 已装配好的生图工具（image-gen.ts imageGenTool 的产物，含本批参考图与回调）。
   imageGen?: Tool;
   // 已装配好的封禁工具（ban-tool.ts banUserTool 的产物，含本批记录与通知回调）。
@@ -570,6 +580,7 @@ export async function generateReply(ctx: ReplyContext, backends: ReplyTools): Pr
           client: backends.opencode.client,
           onStart: backends.onOpencodeStart,
           onResult: backends.opencode.onResult,
+          track: backends.track,
         }),
       ],
       maxRounds: config.opencode.maxToolRounds,
@@ -581,7 +592,7 @@ export async function generateReply(ctx: ReplyContext, backends: ReplyTools): Pr
     groups.push({
       name: "agent-client",
       label: "客户端分发",
-      tools: [sendClientTool(backends.sendClient)],
+      tools: [sendClientTool({ ...backends.sendClient, track: backends.track })],
       maxRounds: 1,
     });
   }
