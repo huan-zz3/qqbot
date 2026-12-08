@@ -304,7 +304,7 @@ export function buildConfig() {
   // NEWS_PROMPT 未配置时给回复模型的资讯功能说明；NEWS_ENABLED 时注入 system 提示词静态块。
   // 只讲机制、不含当期内容；措辞是事实陈述 + 防编造护栏。
   const DEFAULT_NEWS_PROMPT =
-    "后台会定时向配置的群发布骑砍2 资讯：一份「资讯日报」包含 Steam 热榜（带名次变化标注）与 Nexus 的 Mod 更新增量，另一份「Mod 更新追踪」在有 mod 更新时推送。这些消息由定时任务直接发出，不经过你，你也看不到具体内容；被问到具体条目、发送时间或为什么没收到时，如实说明以上面的消息为准，不要编造。";
+    "后台会定时向配置的群发布骑砍2 资讯：一份「资讯日报」包含 Steam 热榜（带名次变化标注）与 Nexus 的 Mod 更新增量，另一份「Mod 更新追踪」在有 mod 更新时推送。这些消息由定时任务直接发出，不经过你，你也看不到具体内容；被问到具体条目、发送时间或为什么没收到时，如实说明以上面的消息为准，不要编造。条目只给站点名与编号、不附链接，群友如需查看可到对应站点按编号检索。";
 
   // OPENCODE_ARGS 未配置时，默认以 `acp` 子命令启动（JSON-RPC over stdio 的 agent）。
   const opencodeArgs = list("OPENCODE_ARGS");

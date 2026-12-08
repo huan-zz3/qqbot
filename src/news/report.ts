@@ -7,7 +7,7 @@ import { config } from "../config.js";
 import { logger } from "../logger.js";
 import type { OneBotClient } from "../onebot/client.js";
 import type { DigestEntry, DigestSection, SectionStatus } from "./compose.js";
-import { composeReport } from "./compose.js";
+import { composeReport, siteRef } from "./compose.js";
 import { rankChanges, unseenUpdates, updateKey } from "./diff.js";
 import type { SummaryInput } from "./prompt.js";
 import { sendDigest } from "./send.js";
@@ -141,6 +141,9 @@ export async function runReport(deps: ReportDeps): Promise<NewsRunResult> {
     { title: "Steam 热榜", status: trendingStatus, entries: trendingEntries },
     { title: "Nexus 更新", status: updatesStatus, entries: updateEntries },
   ];
+  for (const entry of [...trendingEntries, ...updateEntries]) {
+    if (!siteRef(entry.url)) logger.warn(`[news] 条目标题「${entry.title}」缺少可用定位信息，详情将省略该行`);
+  }
   const digest = composeReport(sections, { intro: summary?.intro });
 
   const sent: number[] = [];

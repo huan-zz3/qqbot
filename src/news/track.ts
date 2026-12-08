@@ -8,7 +8,7 @@ import { config } from "../config.js";
 import { logger } from "../logger.js";
 import type { OneBotClient } from "../onebot/client.js";
 import type { DigestEntry, DigestSection } from "./compose.js";
-import { composeTrack } from "./compose.js";
+import { composeTrack, siteRef } from "./compose.js";
 import { trackChanges } from "./diff.js";
 import { sendDigest } from "./send.js";
 import { isTrackState, readState, writeState } from "./state.js";
@@ -91,6 +91,9 @@ export async function runTrack(deps: TrackDeps): Promise<NewsRunResult> {
     url: change.item.url,
   }));
   const sections: DigestSection[] = [{ title: "Mod 更新", status: "ok", entries }];
+  for (const entry of entries) {
+    if (!siteRef(entry.url)) logger.warn(`[news] 条目标题「${entry.title}」缺少可用定位信息，详情将省略该行`);
+  }
   const digest = composeTrack(sections);
 
   const sent: number[] = [];
