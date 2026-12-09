@@ -194,6 +194,8 @@ export async function completeChat(
   body.stream = false;
   // 思考强度由 provider 翻译成自己的参数（deepseek: thinking.type / commandcode: reasoning_effort）。
   Object.assign(body, llm.provider.reasoningParams(llm.reasoning));
+  // provider 专有的静态字段（local 的 strata_checkpoint 等）；同样必须在 messages 之前。
+  Object.assign(body, llm.provider.extraBody ?? {});
   body.messages = messages;
 
   // 调试落盘：目录未配置时为空操作，失败不影响请求。

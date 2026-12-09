@@ -92,6 +92,12 @@ test("local 的 reasoningParams 用 reasoning_effort，off 翻译成 none", () =
   assert.deepEqual(reasoningLevelsFor("local"), [...REASONING_LEVELS]);
 });
 
+test("extraBody：只有 local 带 strata_checkpoint=false，deepseek/commandcode 不带", () => {
+  assert.deepEqual(PROVIDERS.local!.extraBody, { strata_checkpoint: false });
+  assert.equal(PROVIDERS.deepseek!.extraBody, undefined);
+  assert.equal(PROVIDERS.commandcode!.extraBody, undefined);
+});
+
 test("requiresApiKey：deepseek/commandcode 为 true，local 为 false", () => {
   assert.equal(PROVIDERS.deepseek!.requiresApiKey, true);
   assert.equal(PROVIDERS.commandcode!.requiresApiKey, true);

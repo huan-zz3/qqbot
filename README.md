@@ -263,7 +263,7 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 | `LLM_TIMEOUT_MS` / `LLM_MAX_TOKENS` | 60000 / 800 | 单次请求超时（毫秒）与输出上限（含 reasoning tokens）；须为正数 |
 | `LLM_TEMPERATURE` | 1.1 | 回复的采样温度；1.3 会冒出奇怪的外文标点和单词 |
 | `DEEPSEEK_API_KEY` / `COMMANDCODE_API_KEY` / `LOCAL_API_KEY` | | 各自 provider 的密钥（按当前 `LLM_PROVIDER` 必填其一，否则启动报错退出）；`local` 是本地 llama.cpp / llama-server，无鉴权，留空不报错 |
-| `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `COMMANDCODE_BASE_URL` / `COMMANDCODE_MODEL` / `LOCAL_BASE_URL` / `LOCAL_MODEL` | | 各 provider 的端点/模型覆盖项；留空用内置默认，切换 provider 时不互相沿用。`local` 默认 `http://127.0.0.1:8080/v1` + `qwen4-35b-a3b-ud-iq4_xs` |
+| `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `COMMANDCODE_BASE_URL` / `COMMANDCODE_MODEL` / `LOCAL_BASE_URL` / `LOCAL_MODEL` | | 各 provider 的端点/模型覆盖项；留空用内置默认，切换 provider 时不互相沿用。`local` 默认 `http://127.0.0.1:8080/v1` + `qwen4-35b-a3b-ud-iq4_xs`。选 `local` 时请求体恒带 `"strata_checkpoint": false`（本地 llama-server 需要，硬编码在 provider 描述里、不提供开关） |
 | `SEARCH_MAX_TOOL_ROUNDS` / `OPENCODE_MAX_TOOL_ROUNDS` | 3 / 3 | 联网搜索组、opencode 组各自独立的工具轮数上限；某组用满只撤该组并提示该工具不可用，两组都用满后只保留常驻的 `send_reply` 终局工具并提示「调用 send_reply 收尾」 |
 | `REPLY_FORWARD_PARTS` / `REPLY_FORWARD_CHARS` | 5 / 300 | 回复超过这么多行或字就改发合并转发（第一条文本单独发，其余合并） |
 | `VISION_API_KEY` | | 图像识别（SiliconFlow DeepSeek-OCR）的密钥，与回复模型分开；开图片识图、或表情包识别（`STICKERS_ENABLED` 且 `STICKERS_RECOGNIZE_ENABLED`）时必填，否则启动报错退出 |

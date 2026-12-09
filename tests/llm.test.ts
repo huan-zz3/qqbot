@@ -586,6 +586,34 @@ test("provider-specific reasoning fields are sent as-is", async () => {
 });
 
 /**
+ * local provider 的静态附加字段：请求体必须带 strata_checkpoint=false，
+ * 且 messages 仍是最后一个 key（前缀缓存布局：静态段在前、messages 在后）。
+ * LOCAL_BASE_URL 指向非私网假端点，避免命中 proxy.ts 的直连 dispatcher 分支而绕过 mock。
+ */
+test("local provider 的请求体带 strata_checkpoint=false，messages 仍是最后一个 key", async () => {
+  const prevProvider = process.env.LLM_PROVIDER;
+  const prevBaseUrl = process.env.LOCAL_BASE_URL;
+  const prevReasoning = process.env.LLM_REASONING;
+  process.env.LLM_PROVIDER = "local";
+  process.env.LOCAL_BASE_URL = "https://local.test/v1";
+  delete process.env.LLM_REASONING;
+  try {
+    const bodies = mockFetch([{ choices: [{ message: { content: "好" } }] }]);
+    await chatWithTools([{ role: "user", content: "q" }]);
+    const body = bodies[0] as unknown as Record<string, unknown>;
+    assert.equal(body.strata_checkpoint, false);
+    assert.equal(Object.keys(body).at(-1), "messages");
+  } finally {
+    if (prevProvider === undefined) delete process.env.LLM_PROVIDER;
+    else process.env.LLM_PROVIDER = prevProvider;
+    if (prevBaseUrl === undefined) delete process.env.LOCAL_BASE_URL;
+    else process.env.LOCAL_BASE_URL = prevBaseUrl;
+    if (prevReasoning === undefined) delete process.env.LLM_REASONING;
+    else process.env.LLM_REASONING = prevReasoning;
+  }
+});
+
+/**
  * 非默认思考档位：commandcode 下 LLM_REASONING=medium 应原样进入 reasoning_effort，
  * 且不夹带 deepseek 的 thinking 字段（覆盖「env 现读 → spread 进 body」的接线）。
  */

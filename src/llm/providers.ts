@@ -47,6 +47,8 @@ export type ProviderSpec = {
   requiresApiKey: boolean;
   /** 把统一思考强度翻译成该 provider 的请求体字段。 */
   reasoningParams(level: ReasoningLevel): Record<string, unknown>;
+  /** 该 provider 额外需要的静态请求体字段（目前只有 local 的 strata_checkpoint）；缺省表示不带。 */
+  extraBody?: Record<string, unknown>;
 };
 
 /**
@@ -91,6 +93,8 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
     requiresApiKey: false,
     // llama-server 用 reasoning_effort；"none" 表示关（实测 reasoning_tokens=0）。
     reasoningParams: (level) => ({ reasoning_effort: level === "off" ? "none" : level }),
+    // 本部署必需字段：本地 llama-server 的 strata checkpoint 开关，固定关闭。
+    extraBody: { strata_checkpoint: false },
   },
 };
 
