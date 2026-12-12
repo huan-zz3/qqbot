@@ -1,17 +1,19 @@
 # 资讯日报与 Mod 追踪（News Report）实施方案
 
-- 状态：已按 oracle 评审修订（2026-12-05）
+- 状态：已按 oracle 评审修订（2026-12-05）；2026-12-12 日报新增「更新 · 骑砍中文站」
 - 上游：NewsNow 实例 `http://10.10.10.22:4444/`
 - 参考：`/home/huanzze/Dev/newsnow`（服务端源码与 `mods.json`）
+- 后续变更以 README / AGENTS.md 为准：详情节点已改为「站点名 #编号」、不输出 URL（见 `.slim/deepwork/news-link-risk`）
 
 ## 1. 背景
 
-本项目是骑砍2 交流群的 QQ bot。上游 NewsNow 实例按 `mods.json` 展开 5 个信源：
+本项目是骑砍2 交流群的 QQ bot。上游 NewsNow 实例按 `mods.json` 展开 6 个信源（本 bot 日报使用其中 3 个）：
 
 | 源 ID | 内容 |
 | --- | --- |
 | `game-bannerlord-updates-steam` | 最近 N 天有新更新的 Steam 创意工坊 mod，按更新时间倒序 |
 | `game-bannerlord-updates-nexus` | 最近 N 天有新更新的 Nexus mod，按更新时间倒序 |
+| `game-bannerlord-cn-updates-modmaster` | 骑砍中文站默认排序前 N 条（含人工置顶，非严格时间序） |
 | `game-bannerlord-trending-steam` | Steam 热榜，带排名与订阅数 |
 | `game-bannerlord-trending-nexus` | Nexus 热榜，带排名与订阅数 |
 | `game-bannerlord-track` | `mods.json` 中 `tracked` 点名的 6 个 mod 的当前状态 |
@@ -20,6 +22,7 @@
 
 - `GET /api/s?id=<sourceId>` → `{ status, id, updatedTime, items: [{ id, title, url, pubDate, extra: { hover, info } }] }`
 - `updates-*` 的 `item.id` 形如 `steam-<workshopId>` / `nexus-<modId>`，`pubDate` 是更新时间
+- `updates-modmaster` 的 `item.id` 形如 `modmaster-<id>`，`url` 固定为站点下载页，`pubDate` 是 ISO 字符串（不是毫秒），`extra.info` 形如 `骑砍中文站 · 1.2万下载`
 - `trending-*` 的 `item.id` 形如 `steam-<workshopId>`，`extra.info` 含 `#排名` 与订阅数，`pubDate` 是 mod 更新时间（不是榜单时间，**不能**用来筛「今天的热榜」）
 - `track` 的 `item.id` 固定为 `mod-bannerlord-<index>`，`pubDate` 取 Steam/Nexus 两侧更新时间的最大值，`extra.info` 形如 `Steam 2026-11-27 · Nexus v5.5.5`
 
@@ -36,7 +39,7 @@
 ### A. 日报（News Report）
 
 - 每天在 `NEWS_REPORT_TIMES` 列出的每个 `HH:MM` 触发一次（Asia/Shanghai）
-- 内容：Steam 热榜 top N（带与上一次日报相比的排名变化标注）+ Nexus 更新增量
+- 内容：更新 · 骑砍中文站 + Steam 热榜 top N（带与上一次日报相比的排名变化标注）+ Nexus 更新增量
 - 经 LLM 生成 1~2 句导语与每条 ≤80 字中文摘要；LLM 失败退回纯列表
 - 每次发两条：摘要条（标题 + 导语 + 分组目录）+ 合并转发（每条资讯一个节点），发到 `NEWS_REPORT_GROUPS`
 
@@ -55,7 +58,7 @@
 
 ## 3. 非目标
 
-- 不做通用新闻聚合，只服务当前 `mods.json` 的这 5 个源（源 ID 可配，换游戏时改 `.env`）
+- 不做通用新闻聚合，只服务当前 `mods.json` 的这几个源（源 ID 可配，换游戏时改 `.env`）
 - 不做多源聚合：每个分组固定对应一个源 ID（热榜、更新、追踪各一个）
 - 不支持群内触发、不支持「只发某个群」的参数
 - 不读人设、不写记忆、不写聊天历史
@@ -65,7 +68,7 @@
 
 ### 4.1 日报
 
-输入：`trending-steam`（取前 `NEWS_REPORT_TOP` 条）与 `updates-nexus`（全部）。
+输入：`cn-updates-modmaster`（全部）、`trending-steam`（取前 `NEWS_REPORT_TOP` 条）与 `updates-nexus`（全部）。段顺序固定为中文站 → Steam 热榜 → Nexus 更新。
 
 **热榜条目**：上游返回顺序即排名，不再二次排序。键 = `url`（比 `id` 更稳定，跨 Steam/Nexus 也不冲突）。
 
@@ -79,15 +82,17 @@
 
 已知盲区（接受）：Nexus 侧「版本号变了但 `updated_timestamp` 没变」抓不到。实际上 Nexus 上传必然刷新时间戳，风险≈0，故更新线不做 `info` 双判（`track` 线才需要）。
 
-**首次运行**（无 `report.json`）：热榜不标注；用当前 `updates-nexus` 全量建立 seen 基线，本期的更新分组整段省略（不补发窗口内的历史更新）。
+**骑砍中文站更新条目**：源 `updates-modmaster` 的 `pubDate` 上游是 ISO 字符串（上游 `NewsItem` 允许 `number | string`），`upstream.ts` 的 `parsePubDate` 统一转毫秒后再参与 `id@pubDate`；不转的话会退化成 `id@0`，同一 mod 更新永远识别不到。`report.json` 用独立的可选 `seenCnUpdateKeys`（`version` 仍为 1；旧文件缺该字段 = 该源首次成功运行，本期全量报一次并同时建基线），每源只保留本轮键。该段固定排第一，meta 取 `info` 末段（`N下载`）；条目 URL 是站点下载页，详情不出定位行、也不记 warn。
+
+**首次运行**（无 `report.json`）：热榜不标注；Nexus 更新源用当前全量建立 seen 基线、本期更新分组整段省略（不补发历史更新）。骑砍中文站分组例外：没有 `report.json` 或旧文件缺 `seenCnUpdateKeys` 时，本期直接把该源当前条目全量报一次并建基线——否则新源上线当天这个分组会整段消失。
 
 **取数失败与状态保留**：
 
-- 单源失败 → 该分组写「获取失败」；**失败源对应的旧状态原样保留**（热榜快照 / seen 集合都不动），其余源的状态照常更新
+- 单源失败 → 该分组写「获取失败」；**失败源对应的旧状态原样保留**（热榜快照 / 各自的 seen 集合都不动），其余源的状态照常更新
 - 源返回成功但 `items` 为空 → 该分组整段省略，状态按空结果正常替换
-- 两源全失败 → 放弃本期，记 warn，不发群，**任何状态都不写**
+- 三源全失败 → 放弃本期，记 warn，不发群，**任何状态都不写**
 
-**落盘时机**：**全部目标群发送成功后**才写 `report.json`（热榜快照替换、seen 集合替换为本次 `updates-nexus` 返回的全部键）。任一群失败 → 整期不落盘，下期重报；已经收到的群会收到一次重复，这是可接受的。
+**落盘时机**：**全部目标群发送成功后**才写 `report.json`（热榜快照替换；两个更新源的 seen 集合各自替换为本次该源返回的全部键）。任一群失败 → 整期不落盘，下期重报；已经收到的群会收到一次重复，这是可接受的。
 
 ### 4.2 追踪
 
@@ -194,7 +199,8 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3846622942
 | `NEWS_ENABLED` | bool | `false` | 总开关 | 需重启 |
 | `NEWS_API_URL` | str | 空 | 上游基址，如 `http://10.10.10.22:4444` | 是 |
 | `NEWS_SOURCE_TRENDING` | str | `game-bannerlord-trending-steam` | 日报热榜源 ID | 是 |
-| `NEWS_SOURCE_UPDATES` | str | `game-bannerlord-updates-nexus` | 日报更新源 ID | 是 |
+| `NEWS_SOURCE_UPDATES` | str | `game-bannerlord-updates-nexus` | 日报 Nexus 更新源 ID | 是 |
+| `NEWS_SOURCE_CN_UPDATES` | str | `game-bannerlord-cn-updates-modmaster` | 日报第一个更新分组（骑砍中文站）源 ID | 是 |
 | `NEWS_SOURCE_TRACK` | str | `game-bannerlord-track` | 追踪源 ID | 是 |
 | `NEWS_REPORT_GROUPS` | idSet | 空 | 日报目标群；为空 = 日报停用 | 是 |
 | `NEWS_REPORT_TIMES` | list | `20:00` | `HH:MM` 列表，逗号/空白分隔 | 需重启 |
@@ -215,7 +221,7 @@ https://steamcommunity.com/sharedfiles/filedetails/?id=3846622942
 `NEWS_ENABLED=true` 时：
 
 - `NEWS_API_URL` 必须是 http(s) URL，且 `new URL()` 解析成功
-- 三个源 ID 都非空
+- 四个源 ID 都非空
 - `NEWS_REPORT_GROUPS` 与 `NEWS_TRACK_GROUPS` **至少一个非空**（都空 = 启用后什么也不做，属配置错误）
 - `NEWS_REPORT_GROUPS` 非空时：
   - `NEWS_REPORT_TIMES` 非空，每项匹配 `/^([01]\d|2[0-3]):[0-5]\d$/`
