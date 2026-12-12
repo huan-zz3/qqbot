@@ -76,6 +76,26 @@ test("结构不合法：同样归档并按首次运行处理", async () => {
   }
 });
 
+test("isReportState：seenCnUpdateKeys 可选，旧文件缺字段合法", () => {
+  assert.equal(isReportState({ version: 1, trending: [], seenUpdateKeys: [] }), true);
+  assert.equal(
+    isReportState({ version: 1, trending: [], seenUpdateKeys: [], seenCnUpdateKeys: ["cn-1@100"] }),
+    true,
+  );
+  assert.equal(
+    isReportState({ version: 1, trending: [], seenUpdateKeys: [], seenCnUpdateKeys: [] }),
+    true,
+  );
+  assert.equal(
+    isReportState({ version: 1, trending: [], seenUpdateKeys: [], seenCnUpdateKeys: "cn-1@100" }),
+    false,
+  );
+  assert.equal(
+    isReportState({ version: 1, trending: [], seenUpdateKeys: [], seenCnUpdateKeys: [1] }),
+    false,
+  );
+});
+
 test("isTrackState：结构校验", () => {
   assert.equal(isTrackState({ version: 1, baseline: {} }), true);
   assert.equal(

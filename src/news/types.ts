@@ -25,6 +25,8 @@ export type ReportState = {
   version: 1;
   trending: TrendingSnapshot[];
   seenUpdateKeys: string[];
+  /** 骑砍中文站更新源的已见键；旧状态文件没有该字段（视为该源首次运行）。 */
+  seenCnUpdateKeys?: string[];
 };
 
 /** 追踪基线：pubDate 与 info 任一变化都算更新。 */

@@ -27,25 +27,31 @@ function brief(error: unknown): string {
   return message.replace(/\s+/g, " ").slice(0, 160);
 }
 
-/** 从 `Steam #1 · 28订阅` 里取订阅数那一段，渲染成「28 订阅」。 */
-function subscriptionText(info?: string): string | undefined {
-  if (!info) return undefined;
-  const last = info
+/** 把 info 按 `·` 拆成非空分段（`Steam #1 · 28订阅` → ["Steam #1", "28订阅"]）。 */
+function infoParts(info?: string): string[] {
+  if (!info) return [];
+  return info
     .split("·")
     .map((part) => part.trim())
-    .filter(Boolean)
-    .pop();
+    .filter(Boolean);
+}
+
+/** 取 info 的最后一段（缺失/空返回 undefined）。 */
+function lastInfoPart(info?: string): string | undefined {
+  const parts = infoParts(info);
+  return parts[parts.length - 1];
+}
+
+/** 从 `Steam #1 · 28订阅` 里取订阅数那一段，渲染成「28 订阅」。 */
+function subscriptionText(info?: string): string | undefined {
+  const last = lastInfoPart(info);
   if (!last || !last.endsWith("订阅")) return undefined;
   return last.replace(/\s*订阅$/, " 订阅");
 }
 
 /** 取 updates 的 info 里真正是版本号的那一段（`Nexus · v5.5.5` → `v5.5.5`）。 */
 function versionText(info?: string): string | undefined {
-  if (!info) return undefined;
-  const parts = info
-    .split("·")
-    .map((part) => part.trim())
-    .filter(Boolean);
+  const parts = infoParts(info);
   const last = parts[parts.length - 1];
   if (!last) return undefined;
   if (parts.length > 1 || !/^(Nexus|Steam)$/i.test(last)) return last;
@@ -61,17 +67,37 @@ export async function runReport(deps: ReportDeps): Promise<NewsRunResult> {
   }
   const previous = await readState(deps.stateFile, isReportState);
 
-  const [trendingResult, updatesResult] = await Promise.allSettled([
+  const [cnResult, trendingResult, updatesResult] = await Promise.allSettled([
+    fetchSource(config.news.sourceCnUpdates),
     fetchSource(config.news.sourceTrending),
     fetchSource(config.news.sourceUpdates),
   ]);
+  const cnOk = cnResult.status === "fulfilled";
   const trendingOk = trendingResult.status === "fulfilled";
   const updatesOk = updatesResult.status === "fulfilled";
+  if (!cnOk) logger.warn("[news] 骑砍中文站更新源获取失败，该分组降级", brief(cnResult.reason));
   if (!trendingOk) logger.warn("[news] 热榜源获取失败，该分组降级", brief(trendingResult.reason));
   if (!updatesOk) logger.warn("[news] 更新源获取失败，该分组降级", brief(updatesResult.reason));
-  if (!trendingOk && !updatesOk) {
-    logger.warn("[news] 两个源均获取失败，放弃本期且不写状态");
-    return { kind: "failed", reason: "上游两个源均获取失败" };
+  if (!cnOk && !trendingOk && !updatesOk) {
+    logger.warn("[news] 三个源均获取失败，放弃本期且不写状态");
+    return { kind: "failed", reason: "上游三个源均获取失败" };
+  }
+
+  const cnItems = cnOk ? cnResult.value : [];
+  let cnUpdateItems: NewsItem[] = [];
+  let cnStatus: SectionStatus;
+  if (!cnOk) {
+    cnStatus = "failed";
+  } else if (cnItems.length === 0) {
+    cnStatus = "empty";
+  } else if (!previous || previous.seenCnUpdateKeys === undefined) {
+    // 首次成功运行（新源上线，或旧状态文件没有该字段）：本期按全量报一次，同时建基线；
+    // 之后仍按 id@pubDate 增量。避免新源上线后要等到有新增才第一次露面。
+    cnUpdateItems = cnItems;
+    cnStatus = "ok";
+  } else {
+    cnUpdateItems = unseenUpdates(cnItems, previous.seenCnUpdateKeys);
+    cnStatus = cnUpdateItems.length > 0 ? "ok" : "none";
   }
 
   const top = Math.max(0, Math.floor(config.news.reportTop));
@@ -99,7 +125,15 @@ export async function runReport(deps: ReportDeps): Promise<NewsRunResult> {
 
   const trendingStatus: SectionStatus = !trendingOk ? "failed" : trendingItems.length === 0 ? "empty" : "ok";
 
+  // 摘要输入顺序与展示顺序一致：骑砍中文站 → 热榜 → Nexus；下方 1 基索引按此顺序计算。
+  const cnCount = cnUpdateItems.length;
+  const trendingCount = ranked.length;
   const summaryInputs: SummaryInput[] = [
+    ...cnUpdateItems.map((item) => ({
+      title: item.title,
+      info: item.extra.info,
+      hover: item.extra.hover,
+    })),
     ...ranked.map((entry) => ({
       title: entry.item.title,
       info: entry.item.extra.info,
@@ -120,27 +154,38 @@ export async function runReport(deps: ReportDeps): Promise<NewsRunResult> {
     });
   }
 
+  const cnEntries: DigestEntry[] = cnUpdateItems.map((item, index) => ({
+    title: item.title,
+    titleZh: summary?.titles.get(index + 1),
+    // 骑砍中文站的 info 末段是下载量（如「1.2万下载」），直接作为 meta。
+    meta: lastInfoPart(item.extra.info),
+    summary: summary?.items.get(index + 1),
+    hover: summary ? item.extra.hover : undefined,
+    url: item.url,
+  }));
   const trendingEntries: DigestEntry[] = ranked.map((entry, index) => ({
     title: entry.item.title,
-    titleZh: summary?.titles.get(index + 1),
+    titleZh: summary?.titles.get(cnCount + index + 1),
     meta: subscriptionText(entry.item.extra.info),
-    summary: summary?.items.get(index + 1),
+    summary: summary?.items.get(cnCount + index + 1),
     hover: summary ? entry.item.extra.hover : undefined,
     url: entry.item.url,
   }));
   const updateEntries: DigestEntry[] = updateItems.map((item, index) => ({
     title: item.title,
-    titleZh: summary?.titles.get(ranked.length + index + 1),
+    titleZh: summary?.titles.get(cnCount + trendingCount + index + 1),
     meta: versionText(item.extra.info),
-    summary: summary?.items.get(ranked.length + index + 1),
+    summary: summary?.items.get(cnCount + trendingCount + index + 1),
     hover: summary ? item.extra.hover : undefined,
     url: item.url,
   }));
 
   const sections: DigestSection[] = [
+    { title: "更新 · 骑砍中文站", status: cnStatus, entries: cnEntries },
     { title: "Steam 热榜", status: trendingStatus, entries: trendingEntries },
     { title: "Nexus 更新", status: updatesStatus, entries: updateEntries },
   ];
+  // 骑砍中文站的 url 是站点下载页，不是可定位的详情页，故不对其做 siteRef 缺失告警。
   for (const entry of [...trendingEntries, ...updateEntries]) {
     if (!siteRef(entry.url)) logger.warn(`[news] 条目标题「${entry.title}」缺少可用定位信息，详情将省略该行`);
   }
@@ -171,6 +216,12 @@ export async function runReport(deps: ReportDeps): Promise<NewsRunResult> {
     trending: trendingOk ? trendingSnapshot : (previous?.trending ?? []),
     seenUpdateKeys: updatesOk ? updatesResult.value.map(updateKey) : (previous?.seenUpdateKeys ?? []),
   };
+  // 骑砍中文站每源只保留本轮返回的键；失败时保留旧字段（旧文件没有该字段就不写）。
+  if (cnOk) {
+    nextState.seenCnUpdateKeys = cnItems.map(updateKey);
+  } else if (previous?.seenCnUpdateKeys !== undefined) {
+    nextState.seenCnUpdateKeys = previous.seenCnUpdateKeys;
+  }
   try {
     await writeState(deps.stateFile, nextState);
   } catch (error) {

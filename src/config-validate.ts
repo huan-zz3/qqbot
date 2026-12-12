@@ -402,6 +402,7 @@ export function validateConfig(cfg: Config, mediaWaitMs: number): string[] {
     for (const [name, value] of [
       ["NEWS_SOURCE_TRENDING", cfg.news.sourceTrending],
       ["NEWS_SOURCE_UPDATES", cfg.news.sourceUpdates],
+      ["NEWS_SOURCE_CN_UPDATES", cfg.news.sourceCnUpdates],
       ["NEWS_SOURCE_TRACK", cfg.news.sourceTrack],
     ] as const) {
       if (!value) errors.push(`${name} 不能为空（NEWS_ENABLED=true）`);

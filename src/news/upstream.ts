@@ -20,6 +20,16 @@ function brief(error: unknown): string {
   return message.replace(/\s+/g, " ").slice(0, 160);
 }
 
+/** 上游 pubDate 归一为毫秒：number 原样、ISO 字符串转毫秒、缺失/非法归 0。 */
+export function parsePubDate(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const ms = Date.parse(value);
+    if (Number.isFinite(ms)) return ms;
+  }
+  return 0;
+}
+
 /** 把上游 item 规范化；字段缺失/类型不符即抛错（契约漂移要显式可见）。 */
 function parseItem(value: unknown): NewsItem {
   if (!isRecord(value)) throw new Error("上游 item 不是对象");
@@ -27,7 +37,7 @@ function parseItem(value: unknown): NewsItem {
   if (typeof id !== "string" || !id) throw new Error("上游 item.id 非法");
   if (typeof title !== "string") throw new Error("上游 item.title 非法");
   if (typeof url !== "string" || !url) throw new Error("上游 item.url 非法");
-  const pubDate = typeof value.pubDate === "number" && Number.isFinite(value.pubDate) ? value.pubDate : 0;
+  const pubDate = parsePubDate(value.pubDate);
   const extra = isRecord(value.extra) ? value.extra : {};
   return {
     id,

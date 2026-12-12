@@ -21,6 +21,12 @@ export function isReportState(value: unknown): value is ReportState {
   if (!isRecord(value) || value.version !== 1) return false;
   if (!Array.isArray(value.trending) || !Array.isArray(value.seenUpdateKeys)) return false;
   if (!value.seenUpdateKeys.every((key) => typeof key === "string")) return false;
+  if (
+    value.seenCnUpdateKeys !== undefined &&
+    (!Array.isArray(value.seenCnUpdateKeys) || !value.seenCnUpdateKeys.every((key) => typeof key === "string"))
+  ) {
+    return false;
+  }
   return value.trending.every(
     (entry) =>
       isRecord(entry) &&
