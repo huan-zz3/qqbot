@@ -293,7 +293,7 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 | `MEMORY_LEARN_DELAY_MS` | 10000 | 记忆只在 bot 实际回复后整理（范围=触发该次回复的那批消息），回复后等这么久再整理；延迟窗内的多次回复合并为一次 |
 | `PROXY_URL` | | 填 HTTP 代理地址（如 `http://127.0.0.1:7890`）则公网请求走代理，本机/私网端点直连；留空直连 |
 | `PROMPT_DUMP_DIR` | | 调试用：非空则把每次送给 decider / 回复模型的**完整请求体**落盘成 JSON（每次请求一个文件），便于核对实际提示词；留空关闭。见下方「查看实际 prompt」 |
-| `SCHEDULE_ENABLED` / `SCHEDULE_GROUPS` | false / | 定时群发：按 `SCHEDULE_CRON` 向这些群各发一条 `SCHEDULE_TEXT` |
+| `SCHEDULE_ENABLED` | false | 定时群发（多条编号式：`SCHEDULE_<n>_CRON` / `SCHEDULE_<n>_GROUPS` / `SCHEDULE_<n>_TEXT`，见下方「定时群发」） |
 | `EXEC_ENABLED` | false | 定时执行本地 shell 命令（多条，只写日志；不受 `/启动` `/停止` 约束） |
 
 ### 热重载与封禁（`/重载`、`/封禁`、`/解封`）
@@ -302,7 +302,7 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 
 - `/重载` —— 重新读取 `.env`（连 `BOT_PERSONA_FILE` 指向的人设文件一起重读），无需重启进程。回复里会分别列出实际跳过的键，不会把没生效的东西说成"已生效"：
   - **立即生效**：各类阈值与防抖（`GATE_*`）、提示词（`GATE_REPLY_*`、`*_PROMPT`）、`BOT_NAME`/`BOT_PERSONA`/人设文件、`BOT_GROUPS`/`BOT_PRIVATE_USERS`/`BOT_ADMIN_USERS`/`BOT_BANNED_USERS`、`LOG_LEVEL`、`DEEPSEEK_*`、`VISION_*`、`VOICE_*`（不含 `VOICE_ENABLED`）、`MODERATION_*` 的阈值/提示词/秒数、`REPLY_*`、`FILES_MAX_FILES`、`MEMORY_LEARN_DELAY_MS`/`MEMORY_MAX_FACTS`、`*_CONTEXT_MESSAGES`、`STICKERS_PROMPT_LIMIT`、工具轮数上限——凡"每次用到时才读配置"的项。
-  - **需重启才完整生效**：连接与端点（`ONEBOT_WS_URL`/`ONEBOT_TOKEN`、`DECIDER_*`、`SEARCH_MCP_*`、`PROXY_URL`）、会拉子进程/监听的 `OPENCODE_*` 与 `AGENT_CLIENT_*`、`STICKERS_DIR`/`FILES_DIR`/`MEMORY_FILE`/`BOT_TEMP_BANS_FILE`、`HISTORY_MAX_MESSAGES`/`HISTORY_MAX_AGE_MS`、各类 `*_ENABLED` 总开关（组件实例只在启动时创建），以及 `SCHEDULE_*`/`EXEC_*` 定时任务（已在跑的 CronJob 不会因 `/重载` 撤销）；强制回复的 `_MODE`（`GATE_FORCE_REPLY_MODE` / `GATE_FORCE_REPLY_<n>_MODE`，依赖 `GEN_ENABLED` 这一启动项）与 `WELCOME_IMAGE_ENABLED` 也在此列。例外：`PROMPT_DUMP_DIR` 重载即生效，但新目录需要事先存在，否则落盘只记警告。
+  - **需重启才完整生效**：连接与端点（`ONEBOT_WS_URL`/`ONEBOT_TOKEN`、`DECIDER_*`、`SEARCH_MCP_*`、`PROXY_URL`）、会拉子进程/监听的 `OPENCODE_*` 与 `AGENT_CLIENT_*`、`STICKERS_DIR`/`FILES_DIR`/`MEMORY_FILE`/`BOT_TEMP_BANS_FILE`、`HISTORY_MAX_MESSAGES`/`HISTORY_MAX_AGE_MS`、各类 `*_ENABLED` 总开关（组件实例只在启动时创建），以及 `SCHEDULE_ENABLED`/`EXEC_ENABLED` 与编号式 `SCHEDULE_<n>_*`/`EXEC_<n>_*` 定时任务（已在跑的 CronJob 不会因 `/重载` 撤销）；强制回复的 `_MODE`（`GATE_FORCE_REPLY_MODE` / `GATE_FORCE_REPLY_<n>_MODE`，依赖 `GEN_ENABLED` 这一启动项）与 `WELCOME_IMAGE_ENABLED` 也在此列。例外：`PROMPT_DUMP_DIR` 重载即生效，但新目录需要事先存在，否则落盘只记警告。
   - 校验不通过时**整批拒绝**：`process.env` 回滚、配置保持上一次的值，回复里逐条给出原因（非法数字/布尔、强制回复生效群（默认组或编号组）不在 `BOT_GROUPS` 内、上下文窗口超过 `HISTORY_MAX_MESSAGES`、`BOT_BANNED_USERS` 与管理员重叠等）。`.env` 不存在或读不到时同样拒绝，不会把配置清空成默认值。
   - 真实进程环境变量（systemd `Environment=` 等）优先于 `.env`：这些键改 `.env` 不生效，回复里列为"被进程环境覆盖"。
 - `/封禁 <QQ号>` / `/解封 <QQ号>` —— 维护**永久**封禁名单：改写 `.env` 里的 `BOT_BANNED_USERS` 这一行（保留注释与其他行，原子替换）并立即生效；裸 `/封禁` 列出当前名单（永久与临时分两行）。被封禁者的消息被**完全忽略**——不进会话历史、不进 decider、不学记忆、不计强制回复、不触发群管理（也就不会花判定 token），@ 机器人也不回。
@@ -520,21 +520,23 @@ TODAY_GIRL_1_QUOTA=12:00-18:00:5
 
 ## 定时群发（可选）
 
-按一条 cron 表达式，在到点时向一组指定的群各发一条**固定的纯文本**消息，不需要任何指令。它与聊天流程完全独立：不经过 decider / DeepSeek，也不写入会话历史或长期记忆。
+按 cron 表达式，在到点时向一组指定的群各发一条**固定的纯文本**消息，可配多条，每条自带一个 cron、一组目标群和一条文本，不需要任何指令。它与聊天流程完全独立：不经过 decider / DeepSeek，也不写入会话历史或长期记忆。
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `SCHEDULE_ENABLED` | false | 是否启用定时群发 |
-| `SCHEDULE_CRON` | 空 | cron 表达式，如 `0 8 * * *`（每天 08:00） |
-| `SCHEDULE_GROUPS` | 空 | 目标群号，逗号分隔 |
-| `SCHEDULE_TEXT` | 空 | 固定文本（只有一条，纯文本，不解析 `@` / 小黄脸） |
+| `SCHEDULE_<n>_CRON` | 空 | 第 n 条群发的 cron 表达式，如 `0 8 * * *`（每天 08:00） |
+| `SCHEDULE_<n>_GROUPS` | 空 | 第 n 条群发的目标群号，逗号分隔 |
+| `SCHEDULE_<n>_TEXT` | 空 | 第 n 条群发的固定文本（纯文本，不解析 `@` / 小黄脸） |
 
 说明：
 
+- 编号 `n` 从 1 起，**允许跳号**（组装时按编号升序）；每条任务的 `SCHEDULE_<n>_CRON` / `SCHEDULE_<n>_GROUPS` / `SCHEDULE_<n>_TEXT` 三项必须齐全。编号不要写前导零（`SCHEDULE_01_*` 会归并为编号 1，但值仍从 `SCHEDULE_1_*` 读取）。旧的单条键 `SCHEDULE_CRON` / `SCHEDULE_GROUPS` / `SCHEDULE_TEXT` 已删除，不再读取。
 - **时区固定为 `Asia/Shanghai`**，按北京时间写 cron（不开放时区配置）。
 - 受管理员 `/启动` `/停止` 约束：`/停止` 期间到点会被跳过（日志会记一条跳过信息），`/启动` 后恢复。
 - 发送复用 OneBot 客户端的串行节流（`ONEBOT_SEND_INTERVAL_MS`，再叠加 0~`ONEBOT_SEND_JITTER_MS` 的随机抖动），多群发送不会瞬时爆发；某个群发送失败只记日志，不影响其它群。
-- `SCHEDULE_ENABLED=true` 时，`SCHEDULE_CRON` / `SCHEDULE_GROUPS` / `SCHEDULE_TEXT` 任一为空、或 cron 表达式非法，都会在**启动时报错退出**，避免静默不发。
+- 每条任务各有重叠守卫：同一条上一次还没发完（例如多群 × 节流耗时超过 cron 间隔）时本次跳过并记日志，不同编号的任务互不干扰。
+- `SCHEDULE_ENABLED=true` 时，任务数为 0、任一条的 `_CRON` / `_GROUPS` / `_TEXT` 为空（或群号全非法）、或 cron 表达式非法，都会在**启动时报错退出**（错误点名 `SCHEDULE_<n>_*`），避免静默不发。
 
 ## 定时执行命令（可选）
 
@@ -658,7 +660,7 @@ src/
 │   ├── watch.ts          离线告警状态机与驱动（L1 连接层 + L2 bot_status 登录态，共用一个阈值）
 │   └── ntfy.ts           ntfy 推送：拼请求 + 发送（失败只抛错，不重试不降级）
 ├── schedule/
-│   └── scheduler.ts      定时群发：按 cron 向指定群发固定文本（含共用的 createCronJob / 时区）
+│   └── scheduler.ts      定时群发：多条编号式，按 cron 向指定群发固定文本（含共用的 createCronJob / 时区）
 ├── exec/
 │   └── cron-exec.ts      定时执行本地 shell 命令（多条，只写日志）
 ├── news/
