@@ -108,9 +108,6 @@ const RESTART_ONLY_KEYS = new Set<string>([
   "MODERATION_ENABLED",
   "MODERATION_SKIP_REPLY",
   "SCHEDULE_ENABLED",
-  "SCHEDULE_CRON",
-  "SCHEDULE_GROUPS",
-  "SCHEDULE_TEXT",
   "WELCOME_ENABLED",
   "EXEC_ENABLED",
   "EXEC_TIMEOUT_MS",
@@ -122,8 +119,8 @@ const RESTART_ONLY_KEYS = new Set<string>([
   "NEWS_TRACK_INTERVAL_MINUTES",
 ]);
 
-// 编号式任务变量同样在启动时注入构造器；强制回复编号组的 MODE 依赖 GEN_ENABLED，也按启动项处理。
-const RESTART_ONLY_PATTERN = /^(?:EXEC_\d+_(?:CRON|SHELL)|GATE_FORCE_REPLY_\d+_MODE)$/;
+// 编号式任务变量同样在启动时注入构造器（EXEC / SCHEDULE 各自的编号键）；强制回复编号组的 MODE 依赖 GEN_ENABLED，也按启动项处理。
+const RESTART_ONLY_PATTERN = /^(?:EXEC_\d+_(?:CRON|SHELL)|SCHEDULE_\d+_(?:CRON|GROUPS|TEXT)|GATE_FORCE_REPLY_\d+_MODE)$/;
 
 /** 是否属于「改了要重启才完整生效」的变量。 */
 export function isRestartOnly(key: string): boolean {

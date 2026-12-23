@@ -7,7 +7,7 @@
  * 留在 index.ts 的检查（依赖运行环境，不能在这里做）：
  * - OPENCODE 的 parseDirs / 目录非空；
  * - AGENT_CLIENT_FILE 的 statSync（是否存在/是文件）与端口 bind、客户端压缩包；
- * - SCHEDULE_CRON 的 CronJob 构造、EXEC_<n>_CRON 的 CronJob 构造；
+ * - SCHEDULE_<n>_CRON 的 CronJob 构造、EXEC_<n>_CRON 的 CronJob 构造；
  * - EXEC 任务数为 0 这类依赖 execJobs 结果形状的判断（也在 index.ts）。
  */
 import { VOICE_EMOTIONS } from "./chat/voice.js";

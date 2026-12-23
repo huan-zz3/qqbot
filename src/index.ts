@@ -472,33 +472,42 @@ async function main(): Promise<void> {
     else logger.warn("启用了群管理（MODERATION_ENABLED）但没有 decider，群管理不生效");
   }
 
-  // 定时群发：按 cron（固定 Asia/Shanghai）向指定群发一条固定文本；受 /启动 /停止 约束。
-  // 启用时逐项校验，缺项或 cron 非法即报错退出，避免静默不发。
+  // 定时群发（多条）：每个 SCHEDULE_<n>_* 按各自 cron（固定 Asia/Shanghai）向指定群发固定文本；
+  // 受 /启动 /停止 约束。启用时逐条校验，任务数为 0/缺项/cron 非法即报错退出，避免静默不发。
   let schedule: ScheduledMessenger | undefined;
   if (config.schedule.enabled) {
-    if (!config.schedule.cron) {
-      logger.error("SCHEDULE_ENABLED=true 但 SCHEDULE_CRON 为空");
+    if (config.schedule.jobs.length === 0) {
+      logger.error("SCHEDULE_ENABLED=true 但未配置任何 SCHEDULE_<n>_CRON / SCHEDULE_<n>_GROUPS / SCHEDULE_<n>_TEXT");
       process.exit(1);
     }
-    if (config.schedule.groups.size === 0) {
-      logger.error("SCHEDULE_ENABLED=true 但 SCHEDULE_GROUPS 为空");
-      process.exit(1);
-    }
-    if (!config.schedule.text) {
-      logger.error("SCHEDULE_ENABLED=true 但 SCHEDULE_TEXT 为空");
-      process.exit(1);
+    for (const job of config.schedule.jobs) {
+      if (!job.cron) {
+        logger.error(`SCHEDULE_ENABLED=true 但 SCHEDULE_${job.index}_CRON 为空`);
+        process.exit(1);
+      }
+      if (job.groups.size === 0) {
+        logger.error(`SCHEDULE_ENABLED=true 但 SCHEDULE_${job.index}_GROUPS 为空（或成员全部非法）`);
+        process.exit(1);
+      }
+      if (!job.text) {
+        logger.error(`SCHEDULE_ENABLED=true 但 SCHEDULE_${job.index}_TEXT 为空`);
+        process.exit(1);
+      }
     }
     try {
       schedule = new ScheduledMessenger({
         client,
         power,
-        groups: [...config.schedule.groups],
-        cron: config.schedule.cron,
-        text: config.schedule.text,
+        tasks: config.schedule.jobs.map((job) => ({
+          index: job.index,
+          cron: job.cron,
+          groups: [...job.groups],
+          text: job.text,
+        })),
       });
     } catch (error) {
       // cron 表达式非法会在构造 CronJob 时抛出。
-      logger.error(`SCHEDULE_CRON 不是合法的 cron 表达式：${config.schedule.cron}（${(error as Error).message}）`);
+      logger.error(`定时群发配置非法：${(error as Error).message}`);
       process.exit(1);
     }
     schedule.start();
@@ -617,7 +626,7 @@ async function main(): Promise<void> {
     ? `on(mc=${config.ban.notifyContext}${config.ban.groups.size > 0 ? `,groups=${[...config.ban.groups].join(",")}` : ""})`
     : "off";
   logger.info(
-    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} llm=${describeLlm(resolveLlm(process.env))} send_interval=${config.onebot.sendIntervalMs}+${config.onebot.sendJitterMs} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} long_task_reply=${config.reply.longTaskReplyText ? "on" : "off"} force_reply=${forceReply} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.cron}@Asia/Shanghai` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} welcome_image=${welcomeImage} today_girl=${todayGirlLog} ban_tool=${banToolLog} alert=${alert} news=${newsLog} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} temp=${tempBans().length || "off"} power=${power.on ? "on" : "off"}`,
+    `bot=${config.bot.name} persona_file=${config.bot.personaFile || "off"} persona_inline=${config.bot.personaIdentity ? "on" : "off"} persona_rules=${config.bot.personaRules.length} llm=${describeLlm(resolveLlm(process.env))} send_interval=${config.onebot.sendIntervalMs}+${config.onebot.sendJitterMs} prompt_dump=${config.debug.promptDumpDir || "off"} vision=${visionNeeded ? `${VISION_MODEL}/${config.vision.detail}/t${config.vision.timeoutMs}/mt${config.vision.maxTokens}/wait${MEDIA_WAIT_MS}` : "off"} voice=${voice} agent_client=${agentClient ? `on(${config.agentClient.host}:${config.agentClient.port}, mcp 127.0.0.1:${config.agentClient.mcpPort}, 文件 ${config.agentClient.fileHost}:${config.agentClient.filePort}, 宽限 ${Math.round(config.agentClient.graceMs / 1000)}s)` : "off"} proxy=${proxyOn ? config.proxy.url : "off"} decider=${decider ? `${config.decider.model}×${config.decider.apiKeys.length}` : "off"} search=${search?.usable() ? "on" : "off"} opencode=${opencode ? opencode.directories().map((dir) => `${dir.name}=${dir.path}`).join(",") : "off"} opencode_notice=${opencode && config.opencode.notice ? "on" : "off"} opencode_input=${opencode ? opencodeInput : "off"} opencode_concurrency=${opencode ? config.opencode.maxConcurrency : "off"} direct_users=${[...config.gate.directUsers].join(",") || "off"} reply_prompt=${replyPrompt} long_task_reply=${config.reply.longTaskReplyText ? "on" : "off"} force_reply=${forceReply} files=${materials ? `on(${config.files.dir},keep=${Math.round(config.files.keepMs / 3600000)}h)` : config.files.enabled ? "off(materialize)" : "off"} stickers=${stickers ? `${stickers.size}(archive=${stickers.archiveSize},recognize=${config.stickers.recognize ? "on" : "off"})` : "off"} memory=${memory ? memory.size : "off"} schedule=${schedule ? `${config.schedule.jobs.length}条` : "off"} exec=${cronExec ? `${config.exec.jobs.length}条` : "off"} welcome=${welcome ? [...config.welcome.groups].join(",") : "off"} welcome_image=${welcomeImage} today_girl=${todayGirlLog} ban_tool=${banToolLog} alert=${alert} news=${newsLog} history_max_age=${config.history.maxAgeMs > 0 ? `${config.history.maxAgeMs}ms` : "off"} groups=${groups} private=${privateUsers} admins=${[...config.bot.adminUsers].join(",") || "（无）"} banned=${[...config.bot.bannedUsers].join(",") || "off"} temp=${tempBans().length || "off"} power=${power.on ? "on" : "off"}`,
   );
 
   alerts?.start();

@@ -119,6 +119,25 @@ function execJobs(): { index: number; cron: string; shell: string }[] {
 }
 
 /**
+ * 读「定时群发」任务：扫描 process.env 里形如 SCHEDULE_<n>_CRON / SCHEDULE_<n>_GROUPS / SCHEDULE_<n>_TEXT 的键，
+ * 收集去重后的编号并按升序组装成任务数组（允许跳号）。
+ * 空值原样保留（trim 后为空串），交由 index.ts 逐项校验，绝不在此静默丢弃。
+ */
+function scheduleJobs(): { index: number; cron: string; groups: Set<number>; text: string }[] {
+  const indices = new Set<number>();
+  for (const key of Object.keys(process.env)) {
+    const match = /^SCHEDULE_(\d+)_(?:CRON|GROUPS|TEXT)$/.exec(key);
+    if (match) indices.add(Number(match[1]));
+  }
+  return [...indices].sort((a, b) => a - b).map((index) => ({
+    index,
+    cron: str(`SCHEDULE_${index}_CRON`),
+    groups: idSet(`SCHEDULE_${index}_GROUPS`),
+    text: str(`SCHEDULE_${index}_TEXT`),
+  }));
+}
+
+/**
  * 按群组装强制回复配置。默认组来自 GATE_FORCE_REPLY_GROUPS（全局 messages / mode），
  * 编号组（GATE_FORCE_REPLY_<n>_GROUPS 等）按编号升序后写、覆盖默认组与前面的编号组，
  * 每次覆盖往 conflicts 里记一条可读说明。
@@ -810,16 +829,12 @@ export function buildConfig() {
       prompt: str("BAN_PROMPT", DEFAULT_BAN_PROMPT),
       notifyContext: num("BAN_NOTIFY_CONTEXT", 5),
     },
-    // 定时群发：按一条 cron（时区固定 Asia/Shanghai）在到点时向指定群各发一条固定文本；
-    // 受 /启动 /停止 电源开关约束。配置非法时报错（见 config-validate.ts / index.ts）。
+    // 定时群发（多条）：每条自带 cron（时区固定 Asia/Shanghai），到点向指定群各发一条固定文本；
+    // 受 /启动 /停止 电源开关约束。配置非法时报错（见 index.ts）。
     schedule: {
       enabled: bool("SCHEDULE_ENABLED", false),
-      // cron 表达式，如 "0 8 * * *"（每天 08:00，Asia/Shanghai）。
-      cron: str("SCHEDULE_CRON"),
-      // 目标群号，逗号分隔。
-      groups: idSet("SCHEDULE_GROUPS"),
-      // 固定文本（纯文本，只有一条）。
-      text: str("SCHEDULE_TEXT"),
+      // 扫描 SCHEDULE_<n>_CRON / SCHEDULE_<n>_GROUPS / SCHEDULE_<n>_TEXT，按编号升序；允许跳号。
+      jobs: scheduleJobs(),
     },
     // 入群欢迎：新成员入群时 @ 其发送一条固定文本（群范围独立于群管理）。
     // 独立旁路：不走 decider，也不写会话历史/长期记忆；受 /启动 /停止 约束。
