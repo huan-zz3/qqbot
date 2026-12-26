@@ -3,8 +3,9 @@
  * 出方向（收消息）：toSegments / renderSegments / markdownToText 与 is* 系列判断，
  *   把入站段数组渲染成一行文本（聊天记录、decider/模型输入都用它），
  *   如「@某人 你好 [doge] [图片：描述]」；未知段类型用 PLACEHOLDERS 占位。
- * 入方向（发消息）：textToSegments / facesToSegments / textSegment / replySegment，
- *   把模型输出转回消息段：@名字 → 真 @（需成员表）、[名称] → QQ 小黄脸 face 段。
+ * 入方向（发消息）：textToSegments / qqMentionsToSegments / facesToSegments / textSegment / replySegment，
+ *   把模型输出或模板文本转回消息段：@名字 → 真 @（需成员表）、@QQ号/@<QQ号> → 真 @（无需成员表）、
+ *   [名称] → QQ 小黄脸 face 段。
  * 重要约束：渲染文本会被写进聊天记录并作为模型输入，格式需保持稳定；
  * 绝不把 QQ 号渲染进文本——模型会把它念出来（@ 优先用名字，「某人」兜底）。
  */
@@ -248,6 +249,48 @@ function facesToSegments(text: string): Segment[] {
   }
   // 收尾：最后一个标记之后的剩余文本。
   if (cursor < text.length) segments.push(textSegment(text.slice(cursor)));
+  return segments;
+}
+
+// 匹配 "@<QQ号>" 或 "@QQ号"（两种写法都支持）：首位非 0、共 5~12 位数字；
+// 裸写法后面不能再跟数字（超长数字串不截取前 12 位），尖括号写法必须成对闭合。
+const QQ_MENTION = /^@(?:<([1-9]\d{4,11})>|([1-9]\d{4,11})(?!\d))/;
+// 前一位是这些字符时视为邮箱/标识符的一部分，不把 @ 当 mention 起点。
+const WORD_CHAR = /[A-Za-z0-9_]/;
+
+/**
+ * 把文本里的 "@<QQ号>" 或 "@QQ号" 转成真 at 段，其余文本原样保留（不做 [名称] 小黄脸转换、不解析 @名字）。
+ * 仅当 @ 前一位不是 ASCII 字母/数字/下划线（或位于开头）、且后面紧跟 5~12 位首位非 0 的 QQ 号
+ * （裸写法或成对尖括号写法）才转换；
+ * 命中后跳过紧跟的一个半角空格并在后续文本前补一个空格（与 textToSegments 风格一致）。
+ * @param text 模板/固定文本
+ * @returns 消息段数组
+ */
+export function qqMentionsToSegments(text: string): Segment[] {
+  const segments: Segment[] = [];
+  let buffer = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "@" && (i === 0 || !WORD_CHAR.test(text[i - 1]!))) {
+      const match = QQ_MENTION.exec(text.slice(i));
+      if (match) {
+        // 命中前的普通文本先落 text 段。
+        if (buffer) segments.push(textSegment(buffer));
+        const qq = match[1] ?? match[2]!;
+        segments.push({ type: "at", data: { qq } });
+        i += match[0].length;
+        // 跳过紧跟的一个半角空格，再往后续文本 buffer 里补一个空格，避免 @ 与后文粘连。
+        if (text[i] === " ") i++;
+        buffer = " ";
+        continue;
+      }
+    }
+    buffer += text[i];
+    i++;
+  }
+  if (buffer) segments.push(textSegment(buffer));
+  // 结尾的 @ 之后不留多余空格段。
+  if (segments.at(-1)?.type === "text" && segments.at(-1)?.data.text === " ") segments.pop();
   return segments;
 }
 

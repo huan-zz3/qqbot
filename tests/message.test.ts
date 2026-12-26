@@ -17,6 +17,7 @@ import {
   hasText,
   isAtSelf,
   isSticker,
+  qqMentionsToSegments,
   renderSegments,
   replyTargetId,
   textToSegments,
@@ -164,6 +165,45 @@ test("@名字 of known members becomes a real mention; names may contain spaces"
     { type: "at", data: { qq: "77" } },
   ]);
   assert.deepEqual(textToSegments("邮箱a@b.com @路人", members), [{ type: "text", data: { text: "邮箱a@b.com @路人" } }]);
+});
+
+// qqMentionsToSegments：@<QQ号> 转真 at 段并保留后文文本（命中后补一个空格）；
+// 连续多个 mention 各自转换；末尾 mention 不留空文本段；
+// 不足 5 位、@名字、13 位超长数字、邮箱（@ 前一位是字母）都保持普通文本；纯文本原样。
+test("qq mentions become at segments and leave other text plain", () => {
+  assert.deepEqual(qqMentionsToSegments("@123456789 早上好！"), [
+    { type: "at", data: { qq: "123456789" } },
+    { type: "text", data: { text: " 早上好！" } },
+  ]);
+  assert.deepEqual(qqMentionsToSegments("@123456789 @987654321 看这里"), [
+    { type: "at", data: { qq: "123456789" } },
+    { type: "text", data: { text: " " } },
+    { type: "at", data: { qq: "987654321" } },
+    { type: "text", data: { text: " 看这里" } },
+  ]);
+  assert.deepEqual(qqMentionsToSegments("提醒@123456789 和 @987654321 来看"), [
+    { type: "text", data: { text: "提醒" } },
+    { type: "at", data: { qq: "123456789" } },
+    { type: "text", data: { text: " 和 " } },
+    { type: "at", data: { qq: "987654321" } },
+    { type: "text", data: { text: " 来看" } },
+  ]);
+  assert.deepEqual(qqMentionsToSegments("@123456789"), [{ type: "at", data: { qq: "123456789" } }]);
+  // 尖括号写法与裸写法等价；混合写法两者都转 at；非法/未闭合/超长尖括号保持文本。
+  assert.deepEqual(qqMentionsToSegments("@<123456789> 早上好！"), [
+    { type: "at", data: { qq: "123456789" } },
+    { type: "text", data: { text: " 早上好！" } },
+  ]);
+  assert.deepEqual(qqMentionsToSegments("@<123456789> 和 @987654321 来"), [
+    { type: "at", data: { qq: "123456789" } },
+    { type: "text", data: { text: " 和 " } },
+    { type: "at", data: { qq: "987654321" } },
+    { type: "text", data: { text: " 来" } },
+  ]);
+  for (const plain of ["@123", "@名字", "@1234567890123", "a@123456789.com", "@<123>", "@<123456789", "@<1234567890123>"]) {
+    assert.deepEqual(qqMentionsToSegments(plain), [{ type: "text", data: { text: plain } }]);
+  }
+  assert.deepEqual(qqMentionsToSegments("早上好[doge]"), [{ type: "text", data: { text: "早上好[doge]" } }]);
 });
 
 // markdown 里的 QQ 提及链接（mqqapi）与普通链接只留可点击文字；

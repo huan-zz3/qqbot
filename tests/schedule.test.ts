@@ -26,13 +26,21 @@ const { ScheduledMessenger } = await import("../src/schedule/scheduler.js");
 type Deps = ConstructorParameters<typeof ScheduledMessenger>[0];
 type Task = Deps["tasks"][number];
 
-// 假 client：记录每次发送；failGroups 里的群抛错，模拟单群失败。
+// 消息段形态（OneBot 发送参数）。
+type SendSegment = { type: string; data: Record<string, unknown> };
+
+// 假 client：记录每次发送的文本；failGroups 里的群抛错，模拟单群失败。
 const makeClient = (failGroups: number[] = []) => {
   const sent: { groupId: number; text: string }[] = [];
   const client = {
-    sendMessage: async (target: { groupId: number }, message: { data: { text?: string } }[]) => {
+    sendMessage: async (target: { groupId: number }, message: SendSegment[]) => {
       if (failGroups.includes(target.groupId)) throw new Error("boom");
-      sent.push({ groupId: target.groupId, text: message[0]!.data.text! });
+      // 纯文本任务仍是单个 text 段；按段拼接文本以兼容 at 段（at 不含文本）。
+      const text = message
+        .filter((seg) => seg.type === "text")
+        .map((seg) => String(seg.data.text ?? ""))
+        .join("");
+      sent.push({ groupId: target.groupId, text });
       return 1;
     },
   } as unknown as Deps["client"];
@@ -74,6 +82,36 @@ test("fire sends the fixed text to every configured group", async () => {
     { groupId: 222, text: "早上好" },
   ]);
   messenger.dispose();
+});
+
+test("@QQ and @<QQ> in the fixed text become a real at segment sent to every group", async () => {
+  const cases: { text: string; qq: string; rest: string }[] = [
+    { text: "@123456789 早上好！", qq: "123456789", rest: " 早上好！" },
+    { text: "@<2805033624> hello!", qq: "2805033624", rest: " hello!" },
+  ];
+  for (const { text, qq, rest } of cases) {
+    const sends: { groupId: number; segments: SendSegment[] }[] = [];
+    const client = {
+      sendMessage: async (target: { groupId: number }, message: SendSegment[]) => {
+        sends.push({ groupId: target.groupId, segments: message });
+        return 1;
+      },
+    } as unknown as Deps["client"];
+    const t = task({ text });
+    const messenger = new ScheduledMessenger({ client, power: fakePower(true), tasks: [t] });
+    await messenger.fire(t);
+    assert.deepEqual(
+      sends.map((s) => s.groupId),
+      [111, 222],
+    );
+    for (const s of sends) {
+      assert.deepEqual(s.segments, [
+        { type: "at", data: { qq } },
+        { type: "text", data: { text: rest } },
+      ]);
+    }
+    messenger.dispose();
+  }
 });
 
 test("a failing group does not stop the remaining groups", async () => {
