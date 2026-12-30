@@ -10,6 +10,9 @@
  *   请求体与手写 fetch 时逐字节一致，prompt-dump 落盘的仍是真正发出去的字节。
  * - 客户端**不做缓存**：每次请求 `new OpenAI(...)`。构造无 IO，热重载零 stale 风险。
  * - 思考强度是统一词表，各 provider 自己翻译成请求参数（`reasoningParams`）。
+ * - 多密钥（所有 provider 通用）：`resolveLlm` 把 `*_API_KEY` 解析为 `apiKeys`；`completeChat`
+ *   按进程内优先级顺序逐个尝试，任何失败（网络/超时/非 2xx）换下一个，成功者 move-to-front
+ *   为最高优先级；配置的密钥列表变化时重置为配置顺序；全部失败抛出最后一个错误。
  *
  * 关键概念：
  * - 工具循环 chatWithTools：模型可多轮调用工具，直到给出纯文本或调用常驻「终局工具」为止；
@@ -23,10 +26,12 @@ import OpenAI from "openai";
 import { fetch as undiciFetch } from "undici";
 
 import { config } from "../config.js";
+import { errorText } from "../errors.js";
 import { logger } from "../logger.js";
 import { dispatcherFor } from "../proxy.js";
 import { dumpPrompt } from "../prompt-dump.js";
-import { resolveLlm } from "./providers.js";
+import { maskKey, promoteKey } from "./keys.js";
+import { type ResolvedLlm, resolveLlm } from "./providers.js";
 
 /**
  * 工具额度用尽那一轮追加给模型的收尾指令（user 消息）。
@@ -146,6 +151,34 @@ export type CompleteOptions = {
 const KEYLESS_API_KEY = "sk-no-key";
 
 /**
+ * 多密钥的进程内优先级状态：仅进程内存，非重启持久化。
+ * `configured` 是配置的密钥列表（去重保序），`order` 是当前尝试顺序（成功者被提前）。
+ * 配置列表变化时重置为配置顺序；move-to-front 避免每次请求先撞已用尽的密钥。
+ */
+type KeyOrderState = { configured: string[]; order: string[] };
+const keyOrders = new Map<string, KeyOrderState>();
+
+function sameKeys(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((key, index) => key === b[index]);
+}
+
+/** 取某 provider 当前的尝试顺序；配置列表变化时重置为配置顺序。 */
+function keyOrderFor(providerName: string, configured: readonly string[]): string[] {
+  const previous = keyOrders.get(providerName);
+  if (previous && sameKeys(previous.configured, configured)) return [...previous.order];
+  const state: KeyOrderState = { configured: [...configured], order: [...configured] };
+  keyOrders.set(providerName, state);
+  return [...state.order];
+}
+
+/** 记录某密钥成功：仅当状态仍对应同一份配置列表时，把它提升到队首。 */
+function rememberKeySuccess(providerName: string, configured: readonly string[], used: string): void {
+  const state = keyOrders.get(providerName);
+  if (!state || !sameKeys(state.configured, configured)) return;
+  state.order = promoteKey(state.order, used);
+}
+
+/**
  * 给 SDK 用的 fetch：双协议包装。
  *
  * 为什么需要它：npm undici 的 Agent 不能塞进 Node 内置 fetch（协议墙见 proxy.ts 的
@@ -166,8 +199,46 @@ const llmFetch: typeof fetch = async (input, init) => {
 };
 
 /**
+ * 用单个密钥发起一次非流式的 /chat/completions 请求并返回原始响应（已解析 JSON）。
+ * 只负责构造客户端、发请求与基础错误处理，不解析业务语义、不重试。
+ */
+async function postOnce(
+  llm: ResolvedLlm,
+  apiKey: string,
+  body: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<CompletionResponse> {
+  const client = new OpenAI({
+    // openai SDK 要求 apiKey 非空串（空串会抛 Missing credentials）。无鉴权的本地后端
+    // （requiresApiKey=false）给一个占位值，服务端不校验；需要密钥的 provider 由
+    // config-validate 保证 apiKeys 非空。
+    apiKey,
+    baseURL: llm.baseUrl,
+    // provider 静态请求头，opencode-go 的 x-opencode-session / User-Agent 由此注入。
+    defaultHeaders: llm.provider.extraHeaders,
+    // SDK 默认重试 2 次、超时 10 分钟，都必须覆盖，否则与手写 fetch 的行为漂移。
+    maxRetries: 0,
+    timeout: timeoutMs,
+    fetch: llmFetch,
+  });
+  try {
+    return await client.post<CompletionResponse>("/chat/completions", { body });
+  } catch (error) {
+    // 非 2xx 一律是 SDK 的 APIError（带 .status）；网络异常等其它错误原样抛出。
+    if (error instanceof OpenAI.APIError) {
+      const brief = error.message.replace(/\s+/g, " ").slice(0, 500);
+      throw new Error(`LLM 请求失败 (${error.status ?? "?"}): ${brief}`);
+    }
+    throw error;
+  }
+}
+
+/**
  * 发起一次非流式的 /chat/completions 请求并返回原始响应（已解析 JSON）。
  * 只负责拼装请求与基础错误处理，不解析业务语义、不重试。
+ *
+ * 多密钥（所有 provider 通用）：配置了多个密钥时按进程内优先级顺序逐个尝试，失败换下一个，
+ * 成功者提升为最高优先级；全部失败抛出最后一个错误。
  *
  * body 由本模块自己构造并经 `client.post` 原样发出：SDK 不做参数清洗，provider 专有字段
  * 全部透传；`dumpPrompt` 记录的也就是这份 body。
@@ -198,32 +269,40 @@ export async function completeChat(
   Object.assign(body, llm.provider.extraBody ?? {});
   body.messages = messages;
 
-  // 调试落盘：目录未配置时为空操作，失败不影响请求。
+  // 调试落盘：目录未配置时为空操作，失败不影响请求。只落一次，不随密钥重试重复写。
   dumpPrompt("llm", body);
 
-  const client = new OpenAI({
-    // openai SDK 要求 apiKey 非空串（空串会抛 Missing credentials）。无鉴权的本地后端
-    // （requiresApiKey=false）给一个占位值，服务端不校验；需要密钥的 provider 由
-    // config-validate 保证 apiKey 非空。
-    apiKey: llm.apiKey || (llm.provider.requiresApiKey ? "" : KEYLESS_API_KEY),
-    baseURL: llm.baseUrl,
-    // provider 静态请求头，opencode-go 的 x-opencode-session / User-Agent 由此注入。
-    defaultHeaders: llm.provider.extraHeaders,
-    // SDK 默认重试 2 次、超时 10 分钟，都必须覆盖，否则与手写 fetch 的行为漂移。
-    maxRetries: 0,
-    timeout: timeoutMs ?? config.llm.timeoutMs,
-    fetch: llmFetch,
-  });
-  try {
-    return await client.post<CompletionResponse>("/chat/completions", { body });
-  } catch (error) {
-    // 非 2xx 一律是 SDK 的 APIError（带 .status）；网络异常等其它错误原样抛出。
-    if (error instanceof OpenAI.APIError) {
-      const brief = error.message.replace(/\s+/g, " ").slice(0, 500);
-      throw new Error(`LLM 请求失败 (${error.status ?? "?"}): ${brief}`);
+  // 候选密钥：有配置密钥时按当前优先级顺序；无鉴权后端用占位值；requiresApiKey=true 且缺 key
+  // 由 config-validate 拦，运行期传 "" 触发 SDK 原有错误。
+  const hasConfiguredKeys = llm.apiKeys.length > 0;
+  const candidates = hasConfiguredKeys
+    ? keyOrderFor(llm.provider.name, llm.apiKeys)
+    : [llm.provider.requiresApiKey ? "" : KEYLESS_API_KEY];
+  const requestTimeoutMs = timeoutMs ?? config.llm.timeoutMs;
+
+  let lastError: unknown;
+  for (let i = 0; i < candidates.length; i++) {
+    const key = candidates[i]!;
+    try {
+      const response = await postOnce(llm, key, body, requestTimeoutMs);
+      if (hasConfiguredKeys) rememberKeySuccess(llm.provider.name, llm.apiKeys, key);
+      if (i > 0) {
+        logger.info(`[llm] ${llm.provider.name}/${llm.model} 密钥 ${maskKey(key)} 成功，提升为最高优先级`);
+      }
+      return response;
+    } catch (error) {
+      lastError = error;
+      if (candidates.length > 1) {
+        logger.warn(
+          `[llm] ${llm.provider.name}/${llm.model} 密钥 ${maskKey(key)} 请求失败${
+            i < candidates.length - 1 ? "，改用下一个密钥" : ""
+          }：${errorText(error)}`,
+        );
+      }
     }
-    throw error;
   }
+  if (lastError === undefined) throw new Error("LLM 未配置任何密钥");
+  throw lastError;
 }
 
 /**

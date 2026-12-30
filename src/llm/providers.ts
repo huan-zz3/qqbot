@@ -16,12 +16,16 @@
  * - 本模块只读环境、不发请求、不抛除「未知 provider」之外的错；合法性校验在
  *   config-validate.ts（它负责把非法值变成启动失败或整批拒绝重载）。
  * - 绝不把 apiKey 放进任何日志文案（describeLlm 只拼 provider/model/reasoning）。
- * - **本模块只 import node 内置 crypto**（生成 opencode-go 的会话头 UUID）：config.ts 需要
- *   import PROVIDERS 来登记键名，若这里再（经 logger）间接 import config，就会形成
- *   config ⇄ providers 的循环，`config` 顶层 `buildConfig()` 会在 PROVIDERS 初始化前读它
- *   而崩。日志类辅助（warnIfNoImages）放在 llm/no-images.ts。
+ * - 各 provider 的 `*_API_KEY` 支持逗号/空白分隔多密钥，由 `resolveLlm` 解析为 `apiKeys`，
+ *   运行时轮换在 `chat.ts`，所有 provider 通用。
+ * - 本模块只 import node 内置 crypto（生成 opencode-go 的会话头 UUID）与 ./keys.js
+ *   （纯逻辑、无外部依赖）：config.ts 需要 import PROVIDERS 来登记键名，若这里再（经
+ *   logger）间接 import config，就会形成 config ⇄ providers 的循环，`config` 顶层
+ *   `buildConfig()` 会在 PROVIDERS 初始化前读它而崩。日志类辅助（warnIfNoImages）放在
+ *   llm/no-images.ts。
  */
 import { randomUUID } from "node:crypto";
+import { parseKeys } from "./keys.js";
 
 /** 统一的思考强度词表：provider 各自翻译成自己的参数。 */
 export type ReasoningLevel = "off" | "low" | "medium" | "high";
@@ -146,8 +150,8 @@ export type ResolvedLlm = {
   baseUrl: string;
   /** 模型名。 */
   model: string;
-  /** 密钥；未配置时为空串（由校验层报错，这里不抛）。 */
-  apiKey: string;
+  /** 配置好的全部密钥，去重保配置顺序；未配置为空数组（由校验层报错，这里不抛）。 */
+  apiKeys: string[];
   /** 统一的思考强度。 */
   reasoning: ReasoningLevel;
   /** 是否接受图像输入（= provider.supportsImages）。 */
@@ -180,7 +184,7 @@ export function resolveLlm(env: Record<string, string | undefined>): ResolvedLlm
     provider,
     baseUrl: stripTrailingSlash(env[provider.baseUrlEnv]?.trim() || provider.baseUrl),
     model: env[provider.modelEnv]?.trim() || provider.model,
-    apiKey: env[provider.apiKeyEnv]?.trim() ?? "",
+    apiKeys: parseKeys(env[provider.apiKeyEnv]),
     reasoning,
     supportsImages: provider.supportsImages,
     requiresApiKey: provider.requiresApiKey,

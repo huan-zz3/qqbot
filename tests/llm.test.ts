@@ -699,3 +699,100 @@ test("opencode-go provider 的请求体与请求头接线", async () => {
   assert.equal(high.body.reasoning_effort, "high");
   assert.equal("thinking" in high.body, false);
 });
+
+/**
+ * 多密钥轮换（所有 provider 通用，这里用 opencode-go 避免污染其它 provider 的测试状态）：
+ * - k1 返回 429 → 自动换 k2 返回 200；
+ * - 成功者 k2 被提升为最高优先级，下一次请求直接只用 k2（不再撞 k1）。
+ * 顶部 env 若已设置则测试后恢复，未设置则 delete。
+ */
+test("多密钥：失败自动换下一个，成功者提升为最高优先级", async () => {
+  const prevProvider = process.env.LLM_PROVIDER;
+  const prevKey = process.env.OPENCODE_GO_API_KEY;
+  const prevBaseUrl = process.env.OPENCODE_GO_BASE_URL;
+  process.env.LLM_PROVIDER = "opencode-go";
+  process.env.OPENCODE_GO_API_KEY = "k1, k2";
+  process.env.OPENCODE_GO_BASE_URL = "https://opencode-go.test/v1";
+
+  const auths: string[] = [];
+  const bodies: Body[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    const auth = new Headers(init.headers).get("authorization") ?? "";
+    auths.push(auth);
+    bodies.push(JSON.parse(String(init.body)) as Body);
+    if (auth === "Bearer k1") {
+      return new Response(JSON.stringify({ error: { message: "quota" } }), {
+        status: 429,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { content: "好" } }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  try {
+    // 第 1 次：k1 失败（429）→ 自动换 k2 成功。
+    const first = await chatWithTools([{ role: "user", content: "q" }]);
+    assert.equal(first.text, "好");
+    assert.deepEqual(auths, ["Bearer k1", "Bearer k2"]);
+    assert.equal(bodies.length, 2);
+    assert.equal(bodies[0]!.model, "deepseek-v4.1-flash");
+
+    // 第 2 次：k2 已提升为最高优先级，只发 1 次请求。
+    const second = await chatWithTools([{ role: "user", content: "q" }]);
+    assert.equal(second.text, "好");
+    assert.equal(auths.length, 3);
+    assert.equal(auths[2], "Bearer k2");
+    assert.equal(bodies.length, 3);
+  } finally {
+    globalThis.fetch = original;
+    if (prevProvider === undefined) delete process.env.LLM_PROVIDER;
+    else process.env.LLM_PROVIDER = prevProvider;
+    if (prevKey === undefined) delete process.env.OPENCODE_GO_API_KEY;
+    else process.env.OPENCODE_GO_API_KEY = prevKey;
+    if (prevBaseUrl === undefined) delete process.env.OPENCODE_GO_BASE_URL;
+    else process.env.OPENCODE_GO_BASE_URL = prevBaseUrl;
+  }
+});
+
+/**
+ * 多密钥全部失败：按配置顺序逐个尝试，抛最后一个错误（带上状态码）。
+ * 密钥列表与上一测试不同，会重置优先级为配置顺序 x1 → x2。
+ */
+test("多密钥：全部失败时按配置顺序尝试并抛最后一个错误", async () => {
+  const prevProvider = process.env.LLM_PROVIDER;
+  const prevKey = process.env.OPENCODE_GO_API_KEY;
+  const prevBaseUrl = process.env.OPENCODE_GO_BASE_URL;
+  process.env.LLM_PROVIDER = "opencode-go";
+  process.env.OPENCODE_GO_API_KEY = "x1, x2";
+  process.env.OPENCODE_GO_BASE_URL = "https://opencode-go.test/v1";
+
+  const auths: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    auths.push(new Headers(init.headers).get("authorization") ?? "");
+    return new Response(JSON.stringify({ error: { message: "invalid" } }), {
+      status: 401,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      chatWithTools([{ role: "user", content: "q" }]),
+      /LLM 请求失败 \(401\)/,
+    );
+    assert.deepEqual(auths, ["Bearer x1", "Bearer x2"]);
+  } finally {
+    globalThis.fetch = original;
+    if (prevProvider === undefined) delete process.env.LLM_PROVIDER;
+    else process.env.LLM_PROVIDER = prevProvider;
+    if (prevKey === undefined) delete process.env.OPENCODE_GO_API_KEY;
+    else process.env.OPENCODE_GO_API_KEY = prevKey;
+    if (prevBaseUrl === undefined) delete process.env.OPENCODE_GO_BASE_URL;
+    else process.env.OPENCODE_GO_BASE_URL = prevBaseUrl;
+  }
+});

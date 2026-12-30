@@ -96,6 +96,23 @@ test("opencode-go + 密钥 + LLM_REASONING=high/low/off：无 LLM 相关错误",
   }
 });
 
+test("opencode-go + 多个密钥（逗号分隔）：无 LLM 相关错误", () => {
+  const errors = check({ provider: "opencode-go" }, {
+    LLM_PROVIDER: "opencode-go",
+    OPENCODE_GO_API_KEY: "a, b",
+  });
+  const llmErrors = errors.filter((error) => error.includes("LLM_PROVIDER") || error.includes("LLM_REASONING"));
+  assert.deepEqual(llmErrors, [], `多密钥不应报错：${errors.join("；")}`);
+});
+
+test("opencode-go 的密钥只有分隔符（无有效 key）：报错点名 OPENCODE_GO_API_KEY", () => {
+  const errors = check({ provider: "opencode-go" }, {
+    LLM_PROVIDER: "opencode-go",
+    OPENCODE_GO_API_KEY: " , ",
+  });
+  assert.ok(errors.some((error) => error.includes("OPENCODE_GO_API_KEY")));
+});
+
 test("opencode-go + 密钥 + LLM_REASONING=medium：报错并列出 off/low/high", () => {
   const errors = check({ provider: "opencode-go", reasoning: "medium" }, {
     LLM_PROVIDER: "opencode-go",

@@ -262,7 +262,7 @@ bot 自身的出网走 undici `ProxyAgent`（只作用于本进程），spawn �
 | `LLM_REASONING` | off | 思考强度：deepseek 只允许 `off`/`high`（翻译成 `thinking.type`）；opencode-go 允许 `off`/`low`/`high`（翻译成 `reasoning_effort`，`off` 发成 `none`；默认模型只声明 low/high/max 档，不开放 medium）；commandcode 与 local 允许 `off`/`low`/`medium`/`high`（翻译成 `reasoning_effort`，local 的 `off` 发成 `none`） |
 | `LLM_TIMEOUT_MS` / `LLM_MAX_TOKENS` | 60000 / 800 | 单次请求超时（毫秒）与输出上限（含 reasoning tokens）；须为正数 |
 | `LLM_TEMPERATURE` | 1.1 | 回复的采样温度；1.3 会冒出奇怪的外文标点和单词 |
-| `DEEPSEEK_API_KEY` / `COMMANDCODE_API_KEY` / `OPENCODE_GO_API_KEY` / `LOCAL_API_KEY` | | 各自 provider 的密钥（按当前 `LLM_PROVIDER` 必填其一，否则启动报错退出）；`opencode-go` 填 OpenCode Console 的 API key（不复用官方生态的 `OPENCODE_API_KEY`，与 opencode ACP 的 `OPENCODE_*` 配置区分）；`local` 是本地 llama.cpp / llama-server，无鉴权，留空不报错 |
+| `DEEPSEEK_API_KEY` / `COMMANDCODE_API_KEY` / `OPENCODE_GO_API_KEY` / `LOCAL_API_KEY` | | 各自 provider 的密钥（按当前 `LLM_PROVIDER` 必填其一，否则启动报错退出）；可填多个（英文/中文逗号或空白分隔），按配置顺序为优先级，某个请求失败（网络/超时/非 2xx）自动换下一个，成功者在本进程内提升为最高优先级（仅进程内存，重启回到配置顺序），所有 provider 通用；`opencode-go` 填 OpenCode Console 的 API key（不复用官方生态的 `OPENCODE_API_KEY`，与 opencode ACP 的 `OPENCODE_*` 配置区分）；`local` 是本地 llama.cpp / llama-server，无鉴权可留空、留空不报错 |
 | `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `COMMANDCODE_BASE_URL` / `COMMANDCODE_MODEL` / `OPENCODE_GO_BASE_URL` / `OPENCODE_GO_MODEL` / `LOCAL_BASE_URL` / `LOCAL_MODEL` | | 各 provider 的端点/模型覆盖项；留空用内置默认，切换 provider 时不互相沿用。`opencode-go` 默认 `https://opencode.ai/inference/go/openai/v1` + `deepseek-v4.1-flash`（旧端点 `https://opencode.ai/zen/go/v1` 可经 `OPENCODE_GO_BASE_URL` 覆盖），请求自动带进程内固定的 `x-opencode-session`（Go 网关缺该头返回 400 `MissingSessionID`）与自定义 `User-Agent`。`local` 默认 `http://127.0.0.1:8080/v1` + `qwen4-35b-a3b-ud-iq4_xs`。选 `local` 时请求体恒带 `"strata_checkpoint": false`（本地 llama-server 需要，硬编码在 provider 描述里、不提供开关） |
 | `SEARCH_MAX_TOOL_ROUNDS` / `OPENCODE_MAX_TOOL_ROUNDS` | 3 / 3 | 联网搜索组、opencode 组各自独立的工具轮数上限；某组用满只撤该组并提示该工具不可用，两组都用满后只保留常驻的 `send_reply` 终局工具并提示「调用 send_reply 收尾」 |
 | `REPLY_FORWARD_PARTS` / `REPLY_FORWARD_CHARS` | 5 / 300 | 回复超过这么多行或字就改发合并转发（第一条文本单独发，其余合并） |
@@ -701,6 +701,7 @@ src/
 │   ├── questions.ts      判定输入/问题的类型与 noul 构造
 │   └── client.ts         通用判定请求（POST state + questions）
 ├── llm/
+│   ├── keys.ts           多密钥纯逻辑：解析（逗号/空白分隔，去重保序）/优先级提升/脱敏
 │   ├── providers.ts      回复模型 provider 注册表：LLM_PROVIDER 解析、思考强度翻译
 │   ├── chat.ts           provider 之上的聊天补全：工具循环、JSON（失败重试一次）、导演复用
 │   ├── vision.ts         图像识别后端（写死 SiliconFlow deepseek-ai/DeepSeek-OCR）

@@ -29,7 +29,7 @@ test("默认 provider 是 deepseek，模型/端点/思考都取默认值", () =>
   assert.equal(resolved.provider.name, "deepseek");
   assert.equal(resolved.baseUrl, "https://api.deepseek.com");
   assert.equal(resolved.model, "deepseek-flash");
-  assert.equal(resolved.apiKey, "");
+  assert.deepEqual(resolved.apiKeys, []);
   assert.equal(resolved.reasoning, "off");
   assert.equal(resolved.supportsImages, true);
 });
@@ -43,7 +43,7 @@ test("切到 commandcode：模型、端点、收图与密钥 env 都跟着换", 
   assert.equal(resolved.provider.name, "commandcode");
   assert.equal(resolved.baseUrl, "https://api.commandcode.ai/provider/v1");
   assert.equal(resolved.model, "deepseek/deepseek-v4.1-flash");
-  assert.equal(resolved.apiKey, "cc-key");
+  assert.deepEqual(resolved.apiKeys, ["cc-key"]);
   assert.equal(resolved.reasoning, "high");
   assert.equal(resolved.supportsImages, true);
 });
@@ -70,7 +70,7 @@ test("local：无鉴权本地端点，默认端点/模型取 specs，apiKey 留�
   assert.equal(resolved.provider.name, "local");
   assert.equal(resolved.baseUrl, "http://127.0.0.1:8080/v1");
   assert.equal(resolved.model, "qwen4-35b-a3b-ud-iq4_xs");
-  assert.equal(resolved.apiKey, "");
+  assert.deepEqual(resolved.apiKeys, []);
   assert.equal(resolved.requiresApiKey, false);
   assert.equal(resolved.supportsImages, true);
 });
@@ -147,7 +147,7 @@ test("opencode-go：默认端点/模型/密钥 env，requiresApiKey 与收图均
   assert.equal(resolved.provider.name, "opencode-go");
   assert.equal(resolved.baseUrl, "https://opencode.ai/inference/go/openai/v1");
   assert.equal(resolved.model, "deepseek-v4.1-flash");
-  assert.equal(resolved.apiKey, "");
+  assert.deepEqual(resolved.apiKeys, []);
   assert.equal(PROVIDERS["opencode-go"]!.apiKeyEnv, "OPENCODE_GO_API_KEY");
   assert.equal(resolved.requiresApiKey, true);
   assert.equal(resolved.supportsImages, true);
@@ -162,10 +162,19 @@ test("opencode-go 的覆盖项生效（去尾部斜杠），且不串到其它 p
   });
   assert.equal(resolved.baseUrl, "https://opencode.ai/zen/go/v1");
   assert.equal(resolved.model, "another-model");
-  assert.equal(resolved.apiKey, "go-key");
+  assert.deepEqual(resolved.apiKeys, ["go-key"]);
   // OPENCODE_GO_* 只作用于 opencode-go：切回 deepseek 时不应生效。
   const other = resolveLlm({ LLM_PROVIDER: "deepseek", OPENCODE_GO_MODEL: "another-model" });
   assert.equal(other.model, "deepseek-flash");
+});
+
+test("所有 provider 的 *_API_KEY 都支持多密钥解析（去重保序、大小写敏感）", () => {
+  const deepseek = resolveLlm({ DEEPSEEK_API_KEY: " a, b  c\nA " });
+  assert.deepEqual(deepseek.apiKeys, ["a", "b", "c", "A"]);
+  const local = resolveLlm({ LLM_PROVIDER: "local", LOCAL_API_KEY: "l1，l2" });
+  assert.deepEqual(local.apiKeys, ["l1", "l2"]);
+  const go = resolveLlm({ LLM_PROVIDER: "opencode-go", OPENCODE_GO_API_KEY: "k1,k2" });
+  assert.deepEqual(go.apiKeys, ["k1", "k2"]);
 });
 
 test("opencode-go 的 reasoningParams 用 reasoning_effort，off 翻译成 none，档位无 medium", () => {
