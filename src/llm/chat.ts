@@ -207,6 +207,8 @@ export async function completeChat(
     // config-validate 保证 apiKey 非空。
     apiKey: llm.apiKey || (llm.provider.requiresApiKey ? "" : KEYLESS_API_KEY),
     baseURL: llm.baseUrl,
+    // provider 静态请求头，opencode-go 的 x-opencode-session / User-Agent 由此注入。
+    defaultHeaders: llm.provider.extraHeaders,
     // SDK 默认重试 2 次、超时 10 分钟，都必须覆盖，否则与手写 fetch 的行为漂移。
     maxRetries: 0,
     timeout: timeoutMs ?? config.llm.timeoutMs,

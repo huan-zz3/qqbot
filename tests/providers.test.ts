@@ -2,9 +2,11 @@
  * providers.test.ts —— src/llm/providers.js 的纯逻辑测试（不发请求）。
  *
  * 覆盖：
- * - resolveLlm：默认 deepseek；切 commandcode；未知 provider 抛错；
+ * - resolveLlm：默认 deepseek；切 commandcode / opencode-go；未知 provider 抛错；
  *   空 LLM_REASONING 得 off；per-provider 端点/模型覆盖项生效且去末尾斜杠；
- * - reasoningLevelsFor：deepseek 只有 off/high，其余 provider 返回全词表；
+ * - reasoningLevelsFor：deepseek 为 off/high，opencode-go 为 off/low/high（无 medium），
+ *   commandcode / local 返回全词表；
+ * - 静态请求体与请求头：只有 local 带 extraBody；只有 opencode-go 带 extraHeaders；
  * - describeLlm：只拼 provider/model/reasoning，绝不出现密钥。
  */
 import assert from "node:assert/strict";
@@ -92,15 +94,17 @@ test("local 的 reasoningParams 用 reasoning_effort，off 翻译成 none", () =
   assert.deepEqual(reasoningLevelsFor("local"), [...REASONING_LEVELS]);
 });
 
-test("extraBody：只有 local 带 strata_checkpoint=false，deepseek/commandcode 不带", () => {
+test("extraBody：只有 local 带 strata_checkpoint=false，其余 provider 不带", () => {
   assert.deepEqual(PROVIDERS.local!.extraBody, { strata_checkpoint: false });
   assert.equal(PROVIDERS.deepseek!.extraBody, undefined);
   assert.equal(PROVIDERS.commandcode!.extraBody, undefined);
+  assert.equal(PROVIDERS["opencode-go"]!.extraBody, undefined);
 });
 
-test("requiresApiKey：deepseek/commandcode 为 true，local 为 false", () => {
+test("requiresApiKey：deepseek/commandcode/opencode-go 为 true，local 为 false", () => {
   assert.equal(PROVIDERS.deepseek!.requiresApiKey, true);
   assert.equal(PROVIDERS.commandcode!.requiresApiKey, true);
+  assert.equal(PROVIDERS["opencode-go"]!.requiresApiKey, true);
   assert.equal(PROVIDERS.local!.requiresApiKey, false);
   assert.equal(resolveLlm({}).requiresApiKey, true);
 });
@@ -112,9 +116,11 @@ test("空或非法的 LLM_REASONING 都按 off 处理", () => {
   assert.equal(resolveLlm({ LLM_REASONING: "medium" }).reasoning, "medium");
 });
 
-test("reasoningLevelsFor：deepseek 只有 off/high，其余是全词表", () => {
+test("reasoningLevelsFor：deepseek 只有 off/high；opencode-go 为 off/low/high；commandcode/local 是全词表", () => {
   assert.deepEqual(reasoningLevelsFor("deepseek"), ["off", "high"]);
+  assert.deepEqual(reasoningLevelsFor("opencode-go"), ["off", "low", "high"]);
   assert.deepEqual(reasoningLevelsFor("commandcode"), [...REASONING_LEVELS]);
+  assert.deepEqual(reasoningLevelsFor("local"), [...REASONING_LEVELS]);
 });
 
 test("describeLlm 只拼 provider/model/reasoning，不含密钥", () => {
@@ -134,6 +140,52 @@ test("reasoningParams：deepseek 用 thinking.type，commandcode 用 reasoning_e
   assert.deepEqual(PROVIDERS.deepseek!.reasoningParams("off"), { thinking: { type: "disabled" } });
   assert.deepEqual(PROVIDERS.deepseek!.reasoningParams("high"), { thinking: { type: "enabled" } });
   assert.deepEqual(PROVIDERS.commandcode!.reasoningParams("medium"), { reasoning_effort: "medium" });
+});
+
+test("opencode-go：默认端点/模型/密钥 env，requiresApiKey 与收图均为 true", () => {
+  const resolved = resolveLlm({ LLM_PROVIDER: "opencode-go" });
+  assert.equal(resolved.provider.name, "opencode-go");
+  assert.equal(resolved.baseUrl, "https://opencode.ai/inference/go/openai/v1");
+  assert.equal(resolved.model, "deepseek-v4.1-flash");
+  assert.equal(resolved.apiKey, "");
+  assert.equal(PROVIDERS["opencode-go"]!.apiKeyEnv, "OPENCODE_GO_API_KEY");
+  assert.equal(resolved.requiresApiKey, true);
+  assert.equal(resolved.supportsImages, true);
+});
+
+test("opencode-go 的覆盖项生效（去尾部斜杠），且不串到其它 provider", () => {
+  const resolved = resolveLlm({
+    LLM_PROVIDER: "opencode-go",
+    OPENCODE_GO_BASE_URL: "https://opencode.ai/zen/go/v1///",
+    OPENCODE_GO_MODEL: "another-model",
+    OPENCODE_GO_API_KEY: "go-key",
+  });
+  assert.equal(resolved.baseUrl, "https://opencode.ai/zen/go/v1");
+  assert.equal(resolved.model, "another-model");
+  assert.equal(resolved.apiKey, "go-key");
+  // OPENCODE_GO_* 只作用于 opencode-go：切回 deepseek 时不应生效。
+  const other = resolveLlm({ LLM_PROVIDER: "deepseek", OPENCODE_GO_MODEL: "another-model" });
+  assert.equal(other.model, "deepseek-flash");
+});
+
+test("opencode-go 的 reasoningParams 用 reasoning_effort，off 翻译成 none，档位无 medium", () => {
+  assert.deepEqual(PROVIDERS["opencode-go"]!.reasoningParams("off"), { reasoning_effort: "none" });
+  assert.deepEqual(PROVIDERS["opencode-go"]!.reasoningParams("low"), { reasoning_effort: "low" });
+  assert.deepEqual(PROVIDERS["opencode-go"]!.reasoningParams("high"), { reasoning_effort: "high" });
+  assert.deepEqual(reasoningLevelsFor("opencode-go"), ["off", "low", "high"]);
+});
+
+test("extraHeaders：只有 opencode-go 带 x-opencode-session（UUID）与自定义 User-Agent", () => {
+  const headers = PROVIDERS["opencode-go"]!.extraHeaders;
+  assert.ok(headers);
+  const session = headers["x-opencode-session"];
+  assert.ok(session && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(session));
+  assert.ok(headers["User-Agent"]?.includes("qqbot"));
+  // 进程内稳定：两次读取同一 provider 得到同一个 session 值。
+  assert.equal(PROVIDERS["opencode-go"]!.extraHeaders!["x-opencode-session"], session);
+  assert.equal(PROVIDERS.deepseek!.extraHeaders, undefined);
+  assert.equal(PROVIDERS.commandcode!.extraHeaders, undefined);
+  assert.equal(PROVIDERS.local!.extraHeaders, undefined);
 });
 
 test("deprecatedEnvWarnings：全空返回空数组", () => {

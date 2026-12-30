@@ -639,3 +639,63 @@ test("commandcode + LLM_REASONING=medium：请求体带 reasoning_effort=medium 
     else process.env.LLM_REASONING = prevReasoning;
   }
 });
+
+/**
+ * opencode-go 请求接线：
+ * - 请求体 model 取默认 deepseek-v4.1-flash，reasoning_effort=off 翻译成 "none"，无 thinking；
+ * - 请求头带 x-opencode-session（与 PROVIDERS 中的固定 UUID 一致）、自定义 User-Agent、Bearer key。
+ */
+test("opencode-go provider 的请求体与请求头接线", async () => {
+  const { PROVIDERS } = await import("../src/llm/providers.js");
+  const expectedSession = PROVIDERS["opencode-go"]!.extraHeaders!["x-opencode-session"]!;
+
+  const prevProvider = process.env.LLM_PROVIDER;
+  const prevKey = process.env.OPENCODE_GO_API_KEY;
+  const prevBaseUrl = process.env.OPENCODE_GO_BASE_URL;
+  const prevReasoning = process.env.LLM_REASONING;
+  process.env.LLM_PROVIDER = "opencode-go";
+  process.env.OPENCODE_GO_API_KEY = "test-key";
+  process.env.OPENCODE_GO_BASE_URL = "https://opencode-go.test/v1";
+  process.env.LLM_REASONING = "off";
+
+  const captures: Array<{ body: Record<string, unknown>; headers: Headers }> = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    captures.push({ body: JSON.parse(String(init.body)) as Record<string, unknown>, headers: new Headers(init.headers) });
+    return new Response(JSON.stringify({ choices: [{ message: { content: "好" } }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  try {
+    await chatWithTools([{ role: "user", content: "q" }]);
+    process.env.LLM_REASONING = "high";
+    await chatWithTools([{ role: "user", content: "q" }]);
+  } finally {
+    globalThis.fetch = original;
+    if (prevProvider === undefined) delete process.env.LLM_PROVIDER;
+    else process.env.LLM_PROVIDER = prevProvider;
+    if (prevKey === undefined) delete process.env.OPENCODE_GO_API_KEY;
+    else process.env.OPENCODE_GO_API_KEY = prevKey;
+    if (prevBaseUrl === undefined) delete process.env.OPENCODE_GO_BASE_URL;
+    else process.env.OPENCODE_GO_BASE_URL = prevBaseUrl;
+    if (prevReasoning === undefined) delete process.env.LLM_REASONING;
+    else process.env.LLM_REASONING = prevReasoning;
+  }
+
+  assert.equal(captures.length, 2);
+  const off = captures[0]!;
+  assert.equal(off.body.model, "deepseek-v4.1-flash");
+  assert.equal(off.body.reasoning_effort, "none");
+  assert.equal("thinking" in off.body, false);
+  const headers = off.headers;
+  assert.equal(headers.get("x-opencode-session"), expectedSession);
+  assert.ok(headers.get("x-opencode-session"));
+  assert.ok(headers.get("user-agent")?.includes("qqbot"));
+  assert.equal(headers.get("authorization"), "Bearer test-key");
+
+  const high = captures[1]!;
+  assert.equal(high.body.reasoning_effort, "high");
+  assert.equal("thinking" in high.body, false);
+});

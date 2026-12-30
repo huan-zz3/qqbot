@@ -10,16 +10,18 @@
  *   `LLM_BASE_URL`。否则切换 provider 时旧端点会被沿用到新 provider 上，「切一行」就不成立。
  * - 思考强度是统一词表（off/low/medium/high），各 provider 自己翻译成自己的参数：
  *   deepseek 用 `thinking.type`（只有开/关两档，故只允许 off|high），
- *   commandcode 与 local 用 `reasoning_effort`（local 的 off 翻译成 none）。
+ *   commandcode 与 local 用 `reasoning_effort`（local 的 off 翻译成 none），
+ *   opencode-go 用 `reasoning_effort`（off 必须翻译成 none，档位只有 off/low/high，没有 medium）。
  *   翻译结果直接 spread 进请求体，未知字段原样透传。
  * - 本模块只读环境、不发请求、不抛除「未知 provider」之外的错；合法性校验在
  *   config-validate.ts（它负责把非法值变成启动失败或整批拒绝重载）。
  * - 绝不把 apiKey 放进任何日志文案（describeLlm 只拼 provider/model/reasoning）。
- * - **本模块不做任何 import**：config.ts 需要 import PROVIDERS 来登记键名，若这里再（经
- *   logger）间接 import config，就会形成 config ⇄ providers 的循环，`config` 顶层
- *   `buildConfig()` 会在 PROVIDERS 初始化前读它而崩。日志类辅助（warnIfNoImages）放在
- *   llm/no-images.ts。
+ * - **本模块只 import node 内置 crypto**（生成 opencode-go 的会话头 UUID）：config.ts 需要
+ *   import PROVIDERS 来登记键名，若这里再（经 logger）间接 import config，就会形成
+ *   config ⇄ providers 的循环，`config` 顶层 `buildConfig()` 会在 PROVIDERS 初始化前读它
+ *   而崩。日志类辅助（warnIfNoImages）放在 llm/no-images.ts。
  */
+import { randomUUID } from "node:crypto";
 
 /** 统一的思考强度词表：provider 各自翻译成自己的参数。 */
 export type ReasoningLevel = "off" | "low" | "medium" | "high";
@@ -49,13 +51,26 @@ export type ProviderSpec = {
   reasoningParams(level: ReasoningLevel): Record<string, unknown>;
   /** 该 provider 额外需要的静态请求体字段（目前只有 local 的 strata_checkpoint）；缺省表示不带。 */
   extraBody?: Record<string, unknown>;
+  /** 该 provider 允许的思考强度；缺省表示统一词表全档可用（off/low/medium/high）。 */
+  reasoningLevels?: readonly ReasoningLevel[];
+  /** 该 provider 额外需要的静态请求头（如 opencode-go 的 x-opencode-session / User-Agent）；缺省不带。 */
+  extraHeaders?: Record<string, string>;
 };
 
 /**
- * 已登记的 provider。只放真正要用的三个：
+ * OpenCode Go 网关强制每个请求带 `x-opencode-session`（缺了回 400 MissingSessionID），
+ * 值是客户端自定的稳定 UUID。本项目 completeChat 没有会话维度，故进程内固定一个值，
+ * 重启即换新值。
+ */
+const OPENCODE_GO_SESSION_ID = randomUUID();
+
+/**
+ * 已登记的 provider。只放真正要用的四个：
  * - deepseek：官方端点，默认模型 `deepseek-flash` 收图、只有开/关思考；
  * - commandcode：聚合端点，收图、思考强度可细分；
- * - local：无鉴权的本地 llama.cpp / llama-server 端点，收图，思考强度走 `reasoning_effort`。
+ * - local：无鉴权的本地 llama.cpp / llama-server 端点，收图，思考强度走 `reasoning_effort`；
+ * - opencode-go：OpenCode Go 订阅网关（默认模型 `deepseek-v4.1-flash`），收图，
+ *   思考走 `reasoning_effort`（off→none，仅 off/low/high），带必填的会话头与自定义 UA。
  */
 export const PROVIDERS: Record<string, ProviderSpec> = {
   deepseek: {
@@ -69,6 +84,7 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
     requiresApiKey: true,
     // DeepSeek 只有「开/关」：非 off 一律按最高档处理（词表里 deepseek 只放行 off|high）。
     reasoningParams: (level) => ({ thinking: { type: level === "off" ? "disabled" : "enabled" } }),
+    reasoningLevels: ["off", "high"],
   },
   commandcode: {
     name: "commandcode",
@@ -95,6 +111,27 @@ export const PROVIDERS: Record<string, ProviderSpec> = {
     reasoningParams: (level) => ({ reasoning_effort: level === "off" ? "none" : level }),
     // 本部署必需字段：本地 llama-server 的 strata checkpoint 开关，固定关闭。
     extraBody: { strata_checkpoint: false },
+  },
+  "opencode-go": {
+    name: "opencode-go",
+    // OpenCode Go 订阅的 OpenAI 兼容网关（/chat/completions）；旧端点 https://opencode.ai/zen/go/v1 可用 OPENCODE_GO_BASE_URL 覆盖。
+    baseUrl: "https://opencode.ai/inference/go/openai/v1",
+    // 默认模型 deepseek-v4.1-flash（OpenCode Go 订阅侧默认模型）。
+    model: "deepseek-v4.1-flash",
+    apiKeyEnv: "OPENCODE_GO_API_KEY",
+    baseUrlEnv: "OPENCODE_GO_BASE_URL",
+    modelEnv: "OPENCODE_GO_MODEL",
+    supportsImages: true,
+    requiresApiKey: true,
+    // 思考走 reasoning_effort：off 必须发 "none"（实测发 "off" 会被忽略）。
+    reasoningParams: (level) => ({ reasoning_effort: level === "off" ? "none" : level }),
+    // 默认模型声明档位只有 low/high/max（+ none/toggle），没有 medium。
+    reasoningLevels: ["off", "low", "high"],
+    // Go 网关强制 x-opencode-session（缺失回 400 MissingSessionID）；官方要求自定义 User-Agent、不用通用 SDK UA。
+    extraHeaders: {
+      "x-opencode-session": OPENCODE_GO_SESSION_ID,
+      "User-Agent": "qqbot/0.1.0",
+    },
   },
 };
 
@@ -150,9 +187,9 @@ export function resolveLlm(env: Record<string, string | undefined>): ResolvedLlm
   };
 }
 
-/** 某 provider 允许的思考强度：deepseek 只有开/关两档，其余 provider 全词表可用。 */
+/** 某 provider 允许的思考强度：取 provider 自身的 `reasoningLevels`，未声明则用统一词表全档。 */
 export function reasoningLevelsFor(providerName: string): readonly ReasoningLevel[] {
-  return providerName === "deepseek" ? ["off", "high"] : REASONING_LEVELS;
+  return PROVIDERS[providerName]?.reasoningLevels ?? REASONING_LEVELS;
 }
 
 /** 一行可读摘要（进启动日志）；刻意不含密钥。 */
