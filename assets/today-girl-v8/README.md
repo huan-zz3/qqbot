@@ -98,7 +98,7 @@ python tools/sample.py --recipe scene        # 场景
 
 ## 五、抽样器的四条硬约束
 
-1. **关键轴优先 good 池**：体型、肤色、瞳色、发色、发型、表情、妆容、光照、画风、气质 —— 这 10 个轴只在 `good` 里抽，good 用尽才降级。
+1. **关键轴优先 good 池（仓库版已按多样化调整）**：仅体型、肤色、脸型、瞳色、画风、姿态 6 个守审美轴只在 `good` 里抽（good 用尽才降级）；发色、发型、表情、妆容、光照、色调、视线、眼型改按审美权重抽样（`good 3.0 / ok 1.0 / weak 0.35`），避免「今日女友」的脸千篇一律。
 2. **服装分支互斥**：`outfit_set`（成套）与 `tops + bottoms`（上装下装）二选一，不会出现「唐装配袴」。
 3. **组合常识冲突**：`turtleneck × collared_shirt`、`closed_eyes × looking_at_viewer`、`sitting × walking` 等 37 条规则强制消解。
 4. **子类均衡**：配饰先在子类（耳/发/颈/手/帽/包）间均匀选，再在子类内按审美加权，避免「每次出图都戴帽」。
@@ -243,6 +243,6 @@ python tools/sample.py --boost hair_style --seed 1
 本目录是上述标签库的数据留档，随仓库分发。采样逻辑已用 TypeScript 复刻到 `src/gen/tags.ts`（`tools/sample.py` 不随仓库分发，仅作对照参考）。
 
 - 采样只用 `library_v8/*.csv` 的 `轴` / `子类` / `标签` / `中文译名` / `审美` 五列；`角色` / `是否废弃` / `层级` / `原小类` / `冲突` / `标签页` / `使用量` 不参与（与 sample.py 一致，`是否废弃=是` 的行同样进池）。
-- `negative` 是库内全局常量，不会传给生图 API，只作为「需要避免」交给导演模型融合进正向提示词。
+- `negative` 是库内全局常量，不会传给生图 API，只作为「需要避免」交给导演模型融合进正向提示词。仓库版为多样化做了三处调整：good 优先只保留 6 个守审美轴、`EN_TAIL` 去掉 `detailed face`、`NEGATIVE` 移出 `asymmetric eyes` / `shiny skin` / `heavy makeup` / `harsh shadows`。
 - 随机数发生器与 sample.py 不同（mulberry32 vs Python MT19937），**同 seed 与 sample.py 结果不一致**；seed 只保证 TS 内部自洽可复现。
 - 运行时按 `TODAY_GIRL_TAG_DIR`（默认相对 cwd 的 `assets/today-girl-v8`）读取。

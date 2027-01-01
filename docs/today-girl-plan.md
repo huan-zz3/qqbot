@@ -44,12 +44,12 @@ export function loadTagLibrary(dir: string): TagLibrary;  // 启动即扫描校�
 - `档位=explicit` 仍照 sample.py 过滤（当前库 0 行，等于无行为差异）。
 - 只用列：`轴`/`子类`/`标签`/`中文译名`/`审美`。
 - **剥 UTF-8 BOM**（源 CSV 是 `utf-8-sig`）；支持双引号转义。
-- 审美加权 `good 3.0 / ok 1.0 / weak 0.35`；`CRITICAL` 14 轴优先 good 池；`conflicts.csv` 硬冲突消解；`blockers.csv` 依赖禁用；服装分支互斥（`outfit_set` XOR `tops+bottoms`）；`pick()` 的子类均衡（最大子类占比 >35% 时先随机选子类，`rng.choice(sorted(by_sub))` 顺序照搬）；配饰在基础条之外再额外抽 `rng.randint(0, 2)` 条（共 1–3 条）且同子类不重复（并入 tags 尾部与 zh「佩戴」段，**不外露明细**）。
+- 审美加权 `good 3.0 / ok 1.0 / weak 0.35`；`CRITICAL` 只保留 6 个守审美的轴（`body_type`/`skin_tone`/`face`/`eye_color`/`art_style`/`pose`）优先 good 池，其余外观轴（`eye_shape`/`hair_color`/`hair_style`/`expression`/`makeup`/`lighting`/`palette`/`gaze`）走加权抽样（**有意偏差**：原 14 轴 good 优先会把脸锁成同一张）；`conflicts.csv` 硬冲突消解；`blockers.csv` 依赖禁用；服装分支互斥（`outfit_set` XOR `tops+bottoms`）；`pick()` 的子类均衡（最大子类占比 >35% 时先随机选子类，`rng.choice(sorted(by_sub))` 顺序照搬）；配饰在基础条之外再额外抽 `rng.randint(0, 2)` 条（共 1–3 条）且同子类不重复（并入 tags 尾部与 zh「佩戴」段，**不外露明细**）。
 - **RNG 消耗顺序照搬**（`take()` 对 p=0.0 的轴也消耗一次 `rng.random()`），TS 用 mulberry32。
 - **RNG 不跨语言互通**：mulberry32 ≠ Python MT19937 + `random.choices`，同 seed 与 `sample.py` 输出**不会一致**；README 注明「已 TS 复刻、seed 只保证 TS 内部自洽」。
-- **tags 串固定首尾**：`1girl, solo` … `best quality, highres, detailed face, natural skin texture`；轴序用 `ZH_ORDER`。
+- **tags 串固定首尾**：`1girl, solo` … `best quality, highres, natural skin texture`（已去掉 `detailed face`）；轴序用 `ZH_ORDER`。
 - **`to_zh` 六段逻辑完整移植**：本体（身材/比例/肌肤 + 脸型/发色+发型补「发型」/眼部）、妆容神情、服装（`outfit_set` 与 上装+下装 分支、袖型/领型/腿足/鞋/图案/配饰「佩戴A、B」）、姿态动作、环境光线、镜头风格；外壳「一位…的东方女性」+ `。` 连接；`zh_fix.csv` 修译名**必须保留**（它直接决定注入上下文的中文质量）。
-- `negative` 为库内全局常量（见 sample.py `NEGATIVE`）。
+- `negative` 为库内全局常量（见 sample.py `NEGATIVE`；仓库版移出 `asymmetric eyes` / `shiny skin` / `heavy makeup` / `harsh shadows`，避免与多样性标签互殴）。
 - **有意偏差（必须写进 README）**：`background`（photo 0.1 / fullbody 0.15）与 `interaction`（scene 0.15）的概率**置 0**。`sample.py` 确实抽这两轴，我们为了让出图保持单人、背景干净而裁掉；条目保留、`take()` 仍消耗一次随机数（RNG 顺序不变）。
 - 不做 `only`/`boost`（CLI 玩具，有意舍弃，README 注明）。
 - `axes.json` 必查但**不参与采样语义**（sample.py 载入未用），只做完整性校验。
