@@ -17,7 +17,7 @@ import { loadTagLibrary, TagLibraryError, type TagRecipe } from "../src/gen/tags
 /** 真实资产目录（仓库内 v8 资产（assets/today-girl-v8，含 library_v8/））。 */
 const REAL_DIR = join(process.cwd(), "assets", "today-girl-v8");
 const RECIPES: TagRecipe[] = ["photo", "portrait", "fullbody", "scene"];
-const EN_TAIL = "best quality, highres, detailed face, natural skin texture";
+const EN_TAIL = "best quality, highres, natural skin texture";
 /** 不应出现在任何配方输出里的轴。 */
 const EXCLUDED_AXES = [
   "exposure", "body_state", "frame_rule", "underwear",
@@ -191,4 +191,37 @@ test("skips 00_ prefixed CSVs entirely", (t) => {
 test("sample rejects unknown recipe", () => {
   const library = loadTagLibrary(REAL_DIR);
   assertTagError(() => library.sample("bogus" as TagRecipe, 1), "未知配方");
+});
+
+// 负向词保留质量护栏，但不再压制多样性（发色/眼型/妆容/光影）。
+test("negative keeps quality guards without blocking variety", () => {
+  const library = loadTagLibrary(REAL_DIR);
+  const negative = library.sample("portrait", 1).negative;
+  for (const removed of ["asymmetric eyes", "harsh shadows", "heavy makeup", "shiny skin"]) {
+    assert.ok(!negative.includes(removed), `negative 不应再含「${removed}」：${negative}`);
+  }
+  assert.ok(negative.includes("plastic skin"));
+  assert.ok(negative.includes("lowres"));
+});
+
+// 放宽后的外观轴应能抽到非 good 标签，同时受保护轴（如瞳色）仍留在 good 池。
+test("released appearance axes sample beyond good while protected axes stay good", () => {
+  const library = loadTagLibrary(REAL_DIR);
+  const samples = Array.from({ length: 60 }, (_, i) => library.sample("portrait", i + 1));
+  const released = new Set([
+    "frown", "sad", "open_mouth", "parted_lips", "tongue", "surprised", "singing",
+    "raised_eyebrow", "excited", "puffy_cheeks", "sad_smile",
+    "long_fingernails", "red_eyeshadow", "purple_eyeshadow", "sticker_on_face",
+    "hikimayu", "black_eyeshadow", "grey_eyeshadow", "face_jewel", "glitter_makeup",
+    "gyaru_makeup", "smokey_eyeshadow", "bronzer", "pink_eyeshadow",
+    "eyeshadow_under_eye", "lipstick_mark_on_photo", "two-tone_lips",
+  ]);
+  assert.ok(
+    samples.some((s) => s.tags.split(", ").some((t) => released.has(t))),
+    "60 个 portrait 样本里应至少出现一次非 good 的表情/妆容标签",
+  );
+  for (const s of samples) {
+    const tokens = s.tags.split(", ");
+    assert.ok(tokens.includes("black_eyes") || tokens.includes("brown_eyes"), `瞳色应保持黑/棕：${s.tags}`);
+  }
 });

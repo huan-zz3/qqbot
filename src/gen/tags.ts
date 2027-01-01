@@ -14,6 +14,9 @@
  *   fullbody.background 0.15、scene.interaction 0.15）：今日女友的画像不能带背景/互动轴标签
  *   （计划 §11 的「配方外轴」约束）。保留条目而不是删掉，是为了 p=0.0 的 `take()` 照样消耗
  *   一次 `rng.random()`，RNG 消耗次数与 sample.py 一致。
+ * - good 优先只保留在守审美的 6 个轴（body_type / skin_tone / face / eye_color / art_style / pose），
+ *   其余外观轴（发色、发型、表情、妆容、光照、色调、视线、眼型）按 AES_W 加权抽样；EN_TAIL 去掉了
+ *   detailed face；NEGATIVE 移出 asymmetric eyes / shiny skin / heavy makeup / harsh shadows。
  * - `axes.json` 只做完整性校验（存在、可解析、覆盖所有出现的轴），不参与采样。
  * - 辅助文件 `axes.json` / `conflicts.csv` / `blockers.csv` / `zh_fix.csv` 缺一即报错
  *   （sample.py 对后三者是「有则载入」，这里改为显式失败，避免静默丢约束）。
@@ -127,27 +130,24 @@ const RECIPES: Record<TagRecipe, RecipeCfg> = {
   },
 };
 
-/** 决定「人物好不好看」的轴：优先从 good 池抽。 */
+/** 守住中国审美的兜底轴：只有这些轴保持 good 优先；其余外观轴按 AES_W 加权抽样，避免脸千篇一律。 */
 const CRITICAL = new Set([
-  "body_type", "skin_tone", "face", "eye_color", "eye_shape",
-  "hair_color", "hair_style", "expression", "makeup",
-  "lighting", "art_style", "palette", "gaze", "pose",
+  "body_type", "skin_tone", "face", "eye_color", "art_style", "pose",
 ]);
 
 const OUTFIT_BRANCH = ["outfit_set", "tops", "bottoms"];
 
 const EN_HEAD = "1girl, solo";
-const EN_TAIL = "best quality, highres, detailed face, natural skin texture";
+const EN_TAIL = "best quality, highres, natural skin texture";
 
 const NEGATIVE =
   "lowres, bad anatomy, bad face, deformed face, disfigured, " +
   "doll, ugly, bad hands, missing fingers, extra digits, extra limbs, " +
   "malformed limbs, fused fingers, mutated hands, poorly drawn face, " +
-  "cross-eyed, lazy eye, asymmetric eyes, distorted proportions, " +
+  "cross-eyed, lazy eye, distorted proportions, " +
   "watermark, signature, username, text, logo, jpeg artifacts, " +
   "blurry, out of focus, grainy, oversaturated, overexposed, " +
-  "plastic skin, shiny skin, heavy makeup, harsh shadows, " +
-  "extra people, multiple girls, cropped head, out of frame";
+  "plastic skin, extra people, multiple girls, cropped head, out of frame";
 
 /** tags 的轴序，也决定 zh 里各段的取词顺序。 */
 const ZH_ORDER = [
